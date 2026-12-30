@@ -360,16 +360,13 @@ static bool fgShellLaunch(const std::wstring &executable, const std::wstring &ar
 										VariantInit(&vShow);
 										vShow.vt = VT_I4;
 										vShow.lVal = showCommand;
-										VARIANT result;
-										VariantInit(&result);
 
 										if(SUCCEEDED(dispatch->ShellExecute(file, vArgs, vDir,
-											vOperation, vShow, &result)))
+											vOperation, vShow)))
 										{
 											launched = true;
 										}
 
-										VariantClear(&result);
 										SysFreeString(file);
 										SysFreeString(argsText);
 										SysFreeString(directoryText);
