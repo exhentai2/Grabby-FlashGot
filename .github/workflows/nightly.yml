@@ -8,6 +8,7 @@ on:
       - 'FlashGot/**'
       - 'FlashGot-job-template.json'
       - 'FlashGot-downloader-list-example.json'
+      - 'FlashGot.ini'
       - 'README.md'
       - 'LICENSE'
   workflow_dispatch:
@@ -38,7 +39,7 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path $packageRoot | Out-Null
           Copy-Item .\Release\FlashGot.exe $packageRoot
-          Copy-Item .\README.md, .\LICENSE, .\FlashGot-job-template.json, .\FlashGot-downloader-list-example.json $packageRoot
+          Copy-Item .\README.md, .\LICENSE, .\FlashGot.ini, .\FlashGot-job-template.json, .\FlashGot-downloader-list-example.json $packageRoot
 
       - name: Upload nightly artifact
         uses: actions/upload-artifact@v4

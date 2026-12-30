@@ -43,6 +43,149 @@ int FGCOMGuard::refCount = 0;
 char g_buf[BUF_SIZE];
 wchar_t g_wbuf[BUF_SIZE];
 
+static std::wstring fgTrim(const std::wstring &value)
+{
+	size_t first = value.find_first_not_of(L" \t\r\n");
+	if(first == std::wstring::npos) return L"";
+
+	size_t last = value.find_last_not_of(L" \t\r\n");
+	return value.substr(first, last - first + 1);
+}
+
+static bool fgReadFileBytes(const std::wstring &path, std::string *data)
+{
+	HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if(file == INVALID_HANDLE_VALUE) return false;
+
+	data->clear();
+	char buffer[4096];
+	DWORD bytesRead = 0;
+	while(ReadFile(file, buffer, sizeof(buffer), &bytesRead, NULL) && bytesRead > 0)
+	{
+		data->append(buffer, bytesRead);
+	}
+	CloseHandle(file);
+	return true;
+}
+
+static std::wstring fgDecodeText(const std::string &bytes)
+{
+	if(bytes.size() >= 2 &&
+		static_cast<unsigned char>(bytes[0]) == 0xff &&
+		static_cast<unsigned char>(bytes[1]) == 0xfe)
+	{
+		size_t characters = (bytes.size() - 2) / sizeof(wchar_t);
+		std::wstring result(characters, L'\0');
+		if(characters)
+		{
+			memcpy(&result[0], bytes.data() + 2, characters * sizeof(wchar_t));
+		}
+		return result;
+	}
+
+	size_t offset = 0;
+	if(bytes.size() >= 3 &&
+		static_cast<unsigned char>(bytes[0]) == 0xef &&
+		static_cast<unsigned char>(bytes[1]) == 0xbb &&
+		static_cast<unsigned char>(bytes[2]) == 0xbf)
+	{
+		offset = 3;
+	}
+
+	const char *start = bytes.data() + offset;
+	int size = static_cast<int>(bytes.size() - offset);
+	if(size <= 0) return L"";
+
+	int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, start, size, NULL, 0);
+	UINT codePage = CP_UTF8;
+	if(length <= 0)
+	{
+		codePage = CP_ACP;
+		length = MultiByteToWideChar(codePage, 0, start, size, NULL, 0);
+		if(length <= 0) return L"";
+	}
+
+	std::wstring result(length, L'\0');
+	MultiByteToWideChar(codePage, codePage == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0,
+		start, size, &result[0], length);
+	return result;
+}
+
+std::wstring getConfiguredDownloaderPath(const char *displayName)
+{
+	if(!displayName || !*displayName) return L"";
+
+	wchar_t modulePath[MAX_PATH];
+	DWORD length = GetModuleFileNameW(NULL, modulePath, MAX_PATH);
+	if(length == 0 || length >= MAX_PATH) return L"";
+
+	std::wstring configPath(modulePath, length);
+	size_t separator = configPath.find_last_of(L"\\/");
+	if(separator == std::wstring::npos) return L"";
+	configPath = configPath.substr(0, separator + 1) + L"FlashGot.ini";
+
+	std::string bytes;
+	if(!fgReadFileBytes(configPath, &bytes)) return L"";
+	std::wstring text = fgDecodeText(bytes);
+	std::wstring targetName = utf8::widen(displayName);
+
+	bool inSection = false;
+	size_t position = 0;
+	while(position < text.size())
+	{
+		size_t lineEnd = text.find_first_of(L"\r\n", position);
+		std::wstring line = (lineEnd == std::wstring::npos)
+			? text.substr(position)
+			: text.substr(position, lineEnd - position);
+		if(lineEnd == std::wstring::npos)
+		{
+			position = text.size();
+		}
+		else
+		{
+			position = lineEnd + 1;
+			if(text[lineEnd] == L'\r' && position < text.size() && text[position] == L'\n')
+			{
+				position++;
+			}
+		}
+
+		std::wstring trimmed = fgTrim(line);
+		if(trimmed.empty() || trimmed[0] == L';' || trimmed[0] == L'#') continue;
+
+		if(trimmed[0] == L'[')
+		{
+			size_t close = trimmed.find(L']');
+			if(close != std::wstring::npos)
+			{
+				std::wstring section = fgTrim(trimmed.substr(1, close - 1));
+				inSection = (_wcsicmp(section.c_str(), L"Downloaders") == 0);
+			}
+			continue;
+		}
+		if(!inSection) continue;
+
+		size_t equals = trimmed.find(L'=');
+		if(equals == std::wstring::npos) continue;
+
+		std::wstring key = fgTrim(trimmed.substr(0, equals));
+		std::wstring value = fgTrim(trimmed.substr(equals + 1));
+		if(value.size() >= 2 &&
+			((value[0] == L'"' && value[value.size() - 1] == L'"') ||
+			 (value[0] == L'\'' && value[value.size() - 1] == L'\'')))
+		{
+			value = fgTrim(value.substr(1, value.size() - 2));
+		}
+		if(!value.empty() && _wcsicmp(key.c_str(), targetName.c_str()) == 0)
+		{
+			return value;
+		}
+	}
+	return L"";
+}
+
 
 extern void fail(const char *msg, int code)
 {
@@ -1768,27 +1911,27 @@ private:
 			fileExists(directory + L"\\fluxdown-desktop.exe");
 	}
 
+	static std::wstring resolveConfiguredInstallDir()
+	{
+		std::wstring candidate = trimPath(getConfiguredDownloaderPath("FluxDown"));
+		if(candidate.empty()) return L"";
+		if(fileExists(candidate))
+		{
+			std::wstring directory = directoryOf(candidate);
+			return hasInstallationIn(directory) ? directory : L"";
+		}
+		while(candidate.size() > 3 &&
+			(candidate[candidate.size() - 1] == L'\\' || candidate[candidate.size() - 1] == L'/'))
+		{
+			candidate.erase(candidate.size() - 1);
+		}
+		return hasInstallationIn(candidate) ? candidate : L"";
+	}
+
 	static std::wstring findInstallDir()
 	{
-		std::wstring fromEnvironment = trimPath(environmentValue(L"FLUXDOWN_PATH"));
-		if(!fromEnvironment.empty())
-		{
-			if(fileExists(fromEnvironment))
-			{
-				std::wstring directory = directoryOf(fromEnvironment);
-				if(hasInstallationIn(directory)) return directory;
-			}
-			else
-			{
-				while(fromEnvironment.size() > 3 &&
-					(fromEnvironment[fromEnvironment.size() - 1] == L'\\' ||
-					 fromEnvironment[fromEnvironment.size() - 1] == L'/'))
-				{
-					fromEnvironment.erase(fromEnvironment.size() - 1);
-				}
-				if(hasInstallationIn(fromEnvironment)) return fromEnvironment;
-			}
-		}
+		std::wstring configured = resolveConfiguredInstallDir();
+		if(!configured.empty()) return configured;
 
 		const wchar_t *uninstallKeys[] = {
 			L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{B7E3F2A1-5C4D-4E8F-9A6B-1D2E3F4A5B6C}_is1",
@@ -1843,12 +1986,6 @@ private:
 
 	static std::wstring stateFilePath(const std::wstring &installDir)
 	{
-		std::wstring agentDataDir = environmentValue(L"FLUXDOWN_AGENT_DATA_DIR");
-		if(!agentDataDir.empty()) return agentDataDir + L"\\agent-state.json";
-
-		std::wstring dataDir = environmentValue(L"FLUXDOWN_DATA_DIR");
-		if(!dataDir.empty()) return dataDir + L"\\agent\\agent-state.json";
-
 		if(!installDir.empty() &&
 			GetFileAttributesW((installDir + L"\\portable").c_str()) != INVALID_FILE_ATTRIBUTES)
 		{
@@ -1923,12 +2060,6 @@ private:
 			{
 			}
 		}
-
-		std::wstring environmentToken = environmentValue(L"FLUXDOWN_TOKEN");
-		if(!environmentToken.empty())
-		{
-			settings.token = utf8::narrow(environmentToken);
-		}
 		return settings;
 	}
 
@@ -1961,7 +2092,7 @@ private:
 		{
 			sprintf_s(g_fluxDownError, sizeof(g_fluxDownError),
 				"FluxDown rejected the request: invalid or missing access token "
-				"(set FLUXDOWN_TOKEN or check gatewayUserToken)");
+				"(check gatewayUserToken in FluxDown's agent-state.json)");
 		}
 		else
 		{
@@ -2393,8 +2524,9 @@ private:
 
 	static std::wstring findExecutable()
 	{
-		std::wstring fromEnvironment = resolveExecutablePath(environmentValue(L"GHOST_DOWNLOADER_PATH"));
-		if(!fromEnvironment.empty()) return fromEnvironment;
+		std::wstring configured = resolveExecutablePath(
+			getConfiguredDownloaderPath("Ghost Downloader"));
+		if(!configured.empty()) return configured;
 
 		const wchar_t *commandKeys[] = {
 			L"Software\\Classes\\ghostdownloader\\shell\\open\\command",

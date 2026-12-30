@@ -63,6 +63,9 @@ typedef struct _JobInfo
 
 void fail(const char *msg, int code);
 
+// Optional per-downloader path override from FlashGot.ini next to the executable.
+std::wstring getConfiguredDownloaderPath(const char *displayName);
+
 class CookieManager
 {
 	private: 

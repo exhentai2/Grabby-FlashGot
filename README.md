@@ -123,6 +123,18 @@ XDown 2.0.9.5 (**native messaging**)
 
 Thunder 25.0.6.1188 (**new!**)
 
+### Portable downloader paths (FlashGot.ini)
+
+An optional `FlashGot.ini` placed next to `FlashGot.exe` points FlashGot at portable installations that are not registered with Windows:
+
+```ini
+[Downloaders]
+FluxDown=D:\Greensoft\FluxDown-portable
+Ghost Downloader=D:\Greensoft\Ghost-Downloader
+```
+
+Values may be either the installation folder or the executable path; keys match the downloader names shown in the downloader list (case-insensitive). Entries are optional: a missing or empty entry falls back to automatic detection. The file may be UTF-8 (with or without BOM), UTF-16 LE with BOM, or ANSI; lines starting with `;` or `#` are comments.
+
 ### GetRight integration
 
 GetRight uses its legacy `togetright.exe` command-line integration. GET links,
@@ -139,13 +151,13 @@ The integration sends single and batch GET downloads to AB Download Manager's lo
 
 ### FluxDown integration
 
-FluxDown is detected from the `FLUXDOWN_PATH` environment variable (executable or installation folder, recommended for portable copies), its uninstall registration (`InstallLocation` / `DisplayIcon`), `%LOCALAPPDATA%\Programs\FluxDown`, or `%ProgramFiles%\FluxDown`. FlashGot talks to FluxDown's aria2-compatible JSON-RPC endpoint (`POST http://127.0.0.1:<port>/jsonrpc`, default port 17800). If the local API is not reachable, FlashGot starts `fluxdown-agent.exe --autostart` (falling back to `fluxdown-desktop.exe --minimized`) and waits up to 15 seconds for the endpoint to become ready.
+FluxDown is detected from the `FluxDown` entry in `FlashGot.ini`, its uninstall registration (`InstallLocation` / `DisplayIcon`), `%LOCALAPPDATA%\Programs\FluxDown`, or `%ProgramFiles%\FluxDown`. FlashGot talks to FluxDown's aria2-compatible JSON-RPC endpoint (`POST http://127.0.0.1:<port>/jsonrpc`, default port 17800). If the local API is not reachable, FlashGot starts `fluxdown-agent.exe --autostart` (falling back to `fluxdown-desktop.exe --minimized`) and waits up to 15 seconds for the endpoint to become ready.
 
-The gateway port and optional access token are read from FluxDown's `agent-state.json`; the `FLUXDOWN_TOKEN` environment variable overrides the stored token, and `FLUXDOWN_AGENT_DATA_DIR` / `FLUXDOWN_DATA_DIR` are honored when locating the state file. Portable installations (a `portable` marker next to the executable) read `portable_data\agent\agent-state.json`. Each GET link is submitted with `aria2.addUri`, preserving the referrer, User-Agent, cookies, and selected filename. After all links are accepted, FlashGot launches `fluxdown-desktop.exe` so the main window shows the new tasks (an already running window is activated through FluxDown's single-instance channel; the step is skipped when the desktop executable is not installed). The aria2-compatible endpoint must be enabled in FluxDown's API Service settings (enabled by default on desktop installs). FluxDown's aria2 API does not accept POST request bodies, so jobs containing POST data fail with an explicit error. If a previous link was already accepted before a later one fails, the accepted task remains in FluxDown.
+The gateway port and optional access token are read from FluxDown's `agent-state.json`; portable installations (a `portable` marker next to the executable) read `portable_data\agent\agent-state.json`. Each GET link is submitted with `aria2.addUri`, preserving the referrer, User-Agent, cookies, and selected filename. After all links are accepted, FlashGot launches `fluxdown-desktop.exe` so the main window shows the new tasks (an already running window is activated through FluxDown's single-instance channel; the step is skipped when the desktop executable is not installed). The aria2-compatible endpoint must be enabled in FluxDown's API Service settings (enabled by default on desktop installs). FluxDown's aria2 API does not accept POST request bodies, so jobs containing POST data fail with an explicit error. If a previous link was already accepted before a later one fails, the accepted task remains in FluxDown.
 
 ### Ghost Downloader integration
 
-Ghost Downloader is detected from its `ghostdownloader://` protocol handler registration (`Software\Classes\ghostdownloader\shell\open\command`), or from the `GHOST_DOWNLOADER_PATH` environment variable (executable or installation folder). FlashGot invokes the bundled CLI `bin\ghd.exe add <url>` once per link, passing the selected filename with `--name` and the referrer, cookies, and User-Agent as `-H` headers. When Ghost Downloader is not running, `ghd` starts it silently and waits for its single-instance channel; after all links are accepted, FlashGot launches `Ghost-Downloader-3.exe` without arguments so the main window is shown. The CLI accepts URLs only, so jobs containing POST download data fail with an explicit error.
+Ghost Downloader is detected from the `Ghost Downloader` entry in `FlashGot.ini`, then from its `ghostdownloader://` protocol handler registration (`Software\Classes\ghostdownloader\shell\open\command`). FlashGot invokes the bundled CLI `bin\ghd.exe add <url>` once per link, passing the selected filename with `--name` and the referrer, cookies, and User-Agent as `-H` headers. When Ghost Downloader is not running, `ghd` starts it silently and waits for its single-instance channel; after all links are accepted, FlashGot launches `Ghost-Downloader-3.exe` without arguments so the main window is shown. The CLI accepts URLs only, so jobs containing POST download data fail with an explicit error.
 
 ### Download Master integration
 
