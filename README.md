@@ -103,6 +103,8 @@ GetGo 6.2 (**new!**)
 
 [GetRight 6.5 (**legacy command-line integration**)](#getright-integration)
 
+Ghost Downloader 4.7.3 (**ghd CLI, auto-start**)
+
 GigaGet 1.0.0.23
 
 Internet Download Accelerator 6.19
@@ -140,6 +142,10 @@ The integration sends single and batch GET downloads to AB Download Manager's lo
 FluxDown is detected from its uninstall registration (`InstallLocation` / `DisplayIcon`), `%LOCALAPPDATA%\Programs\FluxDown`, or `%ProgramFiles%\FluxDown`. FlashGot talks to FluxDown's aria2-compatible JSON-RPC endpoint (`POST http://127.0.0.1:<port>/jsonrpc`, default port 17800). If the local API is not reachable, FlashGot starts `fluxdown-agent.exe --autostart` (falling back to `fluxdown-desktop.exe --minimized`) and waits up to 15 seconds for the endpoint to become ready.
 
 The gateway port and optional access token are read from FluxDown's `agent-state.json`; the `FLUXDOWN_TOKEN` environment variable overrides the stored token, and `FLUXDOWN_AGENT_DATA_DIR` / `FLUXDOWN_DATA_DIR` are honored when locating the state file. Each GET link is submitted with `aria2.addUri`, preserving the referrer, User-Agent, cookies, and selected filename. After all links are accepted, FlashGot launches `fluxdown-desktop.exe` so the main window shows the new tasks (an already running window is activated through FluxDown's single-instance channel; the step is skipped when the desktop executable is not installed). The aria2-compatible endpoint must be enabled in FluxDown's API Service settings (enabled by default on desktop installs). FluxDown's aria2 API does not accept POST request bodies, so jobs containing POST data fail with an explicit error. If a previous link was already accepted before a later one fails, the accepted task remains in FluxDown.
+
+### Ghost Downloader integration
+
+Ghost Downloader is detected from its `ghostdownloader://` protocol handler registration (`Software\Classes\ghostdownloader\shell\open\command`), or from the `GHOST_DOWNLOADER_PATH` environment variable (executable or installation folder). FlashGot invokes the bundled CLI `bin\ghd.exe add <url>` once per link, passing the selected filename with `--name` and the referrer, cookies, and User-Agent as `-H` headers. When Ghost Downloader is not running, `ghd` starts it silently and waits for its single-instance channel; after all links are accepted, FlashGot launches `Ghost-Downloader-3.exe` without arguments so the main window is shown. The CLI accepts URLs only, so jobs containing POST download data fail with an explicit error.
 
 ### Download Master integration
 

@@ -2230,6 +2230,488 @@ public:
 };
 
 
+static char g_ghostDownloaderError[1024];
+
+class DMSGhostDownloader :
+	public DMSupport
+{
+private:
+
+	static std::wstring trimPath(const std::wstring &path)
+	{
+		size_t first = path.find_first_not_of(L" \t\r\n\"");
+		if(first == std::wstring::npos) return L"";
+
+		size_t last = path.find_last_not_of(L" \t\r\n\"");
+		return path.substr(first, last - first + 1);
+	}
+
+	static bool fileExists(const std::wstring &path)
+	{
+		DWORD attributes = GetFileAttributesW(path.c_str());
+		return attributes != INVALID_FILE_ATTRIBUTES &&
+			!(attributes & FILE_ATTRIBUTE_DIRECTORY);
+	}
+
+	static std::wstring environmentValue(const wchar_t *name)
+	{
+		DWORD length = GetEnvironmentVariableW(name, NULL, 0);
+		if(length == 0) return L"";
+		std::vector<wchar_t> buffer(length, L'\0');
+		DWORD got = GetEnvironmentVariableW(name, &buffer[0], length);
+		if(got == 0 || got >= length) return L"";
+		return std::wstring(&buffer[0], got);
+	}
+
+	static bool readRegistryString(HKEY baseKey, const wchar_t *keyPath,
+		const wchar_t *valueName, std::wstring *value)
+	{
+		const REGSAM views[] = { 0, KEY_WOW64_64KEY, KEY_WOW64_32KEY };
+		for(size_t i = 0; i < sizeof(views) / sizeof(views[0]); i++)
+		{
+			HKEY key = NULL;
+			if(RegOpenKeyExW(baseKey, keyPath, 0, KEY_QUERY_VALUE | views[i], &key) != ERROR_SUCCESS)
+			{
+				continue;
+			}
+
+			DWORD type = 0;
+			DWORD size = 0;
+			LONG result = RegQueryValueExW(key, valueName, NULL, &type, NULL, &size);
+			if(result == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && size > 0)
+			{
+				std::vector<wchar_t> buffer(size / sizeof(wchar_t) + 1, L'\0');
+				result = RegQueryValueExW(key, valueName, NULL, &type,
+					reinterpret_cast<LPBYTE>(&buffer[0]), &size);
+				if(result == ERROR_SUCCESS)
+				{
+					std::wstring candidate(&buffer[0]);
+					if(type == REG_EXPAND_SZ)
+					{
+						DWORD expandedLength = ExpandEnvironmentStringsW(candidate.c_str(), NULL, 0);
+						if(expandedLength > 0)
+						{
+							std::vector<wchar_t> expanded(expandedLength, L'\0');
+							if(ExpandEnvironmentStringsW(candidate.c_str(), &expanded[0], expandedLength))
+							{
+								candidate.assign(&expanded[0]);
+							}
+						}
+					}
+					candidate = trimPath(candidate);
+					RegCloseKey(key);
+					if(!candidate.empty())
+					{
+						*value = candidate;
+						return true;
+					}
+					continue;
+				}
+			}
+			RegCloseKey(key);
+		}
+		return false;
+	}
+
+	static std::wstring directoryOf(const std::wstring &path)
+	{
+		size_t separator = path.find_last_of(L"\\/");
+		if(separator == std::wstring::npos) return L"";
+		return path.substr(0, separator);
+	}
+
+	static std::wstring resolveExecutablePath(const std::wstring &candidate)
+	{
+		std::wstring path = trimPath(candidate);
+		if(path.empty()) return L"";
+		if(fileExists(path)) return path;
+
+		DWORD attributes = GetFileAttributesW(path.c_str());
+		if(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY))
+		{
+			std::wstring directory = path;
+			if(directory[directory.size() - 1] != L'\\' && directory[directory.size() - 1] != L'/')
+			{
+				directory += L"\\";
+			}
+			std::wstring executable = directory + L"Ghost-Downloader-3.exe";
+			if(fileExists(executable)) return executable;
+		}
+		return L"";
+	}
+
+	static std::wstring executableFromCommand(const std::wstring &command)
+	{
+		std::wstring value = trimPath(command);
+		if(value.empty()) return L"";
+
+		if(value[0] == L'"')
+		{
+			size_t end = value.find(L'"', 1);
+			if(end == std::wstring::npos) return L"";
+			return resolveExecutablePath(value.substr(1, end - 1));
+		}
+
+		std::wstring lower = value;
+		CharLowerBuffW(&lower[0], static_cast<DWORD>(lower.size()));
+		size_t exePosition = lower.find(L".exe");
+		if(exePosition != std::wstring::npos)
+		{
+			return resolveExecutablePath(value.substr(0, exePosition + 4));
+		}
+
+		size_t space = value.find_first_of(L" \t");
+		if(space != std::wstring::npos) value = value.substr(0, space);
+		return resolveExecutablePath(value);
+	}
+
+	static std::wstring findExecutable()
+	{
+		std::wstring fromEnvironment = resolveExecutablePath(environmentValue(L"GHOST_DOWNLOADER_PATH"));
+		if(!fromEnvironment.empty()) return fromEnvironment;
+
+		const wchar_t *commandKeys[] = {
+			L"Software\\Classes\\ghostdownloader\\shell\\open\\command",
+			L"Software\\Classes\\GhostDownloader\\shell\\open\\command"
+		};
+		const HKEY roots[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+		for(size_t r = 0; r < sizeof(roots) / sizeof(roots[0]); r++)
+		{
+			for(size_t k = 0; k < sizeof(commandKeys) / sizeof(commandKeys[0]); k++)
+			{
+				std::wstring command;
+				if(readRegistryString(roots[r], commandKeys[k], L"", &command))
+				{
+					std::wstring executable = executableFromCommand(command);
+					if(!executable.empty()) return executable;
+				}
+			}
+		}
+
+		throw "Can't find Ghost Downloader installation";
+	}
+
+	static std::wstring singleLine(const std::wstring &value)
+	{
+		std::wstring result;
+		result.reserve(value.size());
+		for(size_t i = 0; i < value.size(); i++)
+		{
+			if(value[i] != L'\r' && value[i] != L'\n') result.push_back(value[i]);
+		}
+		return result;
+	}
+
+	static std::wstring quoteArgument(const std::wstring &argument)
+	{
+		if(argument.empty()) return L"\"\"";
+		if(argument.find_first_of(L" \t\n\v\"") == std::wstring::npos) return argument;
+
+		std::wstring result = L"\"";
+		size_t backslashes = 0;
+		for(size_t i = 0; i < argument.size(); i++)
+		{
+			wchar_t ch = argument[i];
+			if(ch == L'\\')
+			{
+				backslashes++;
+			}
+			else if(ch == L'"')
+			{
+				result.append(backslashes * 2 + 1, L'\\');
+				result.push_back(L'"');
+				backslashes = 0;
+			}
+			else
+			{
+				result.append(backslashes, L'\\');
+				backslashes = 0;
+				result.push_back(ch);
+			}
+		}
+		result.append(backslashes * 2, L'\\');
+		result.push_back(L'"');
+		return result;
+	}
+
+	static std::string effectiveReferer(const JobInfo *jobInfo)
+	{
+		std::string referer = utf8::narrow(jobInfo->referer);
+		if(referer.empty()) referer = utf8::narrow(jobInfo->dlpageReferer);
+		return referer;
+	}
+
+	static std::string effectiveFileName(const LinkInfo &link)
+	{
+		std::string filename = utf8::narrow(link.filename);
+		std::string extension = utf8::narrow(link.extension);
+		if(!filename.empty() && !extension.empty() &&
+			filename.find_last_of('.') == std::string::npos)
+		{
+			if(extension[0] != '.') filename += ".";
+			filename += extension;
+		}
+		return filename;
+	}
+
+	static std::wstring buildAddArguments(const JobInfo *jobInfo, const LinkInfo &link)
+	{
+		std::string referer = effectiveReferer(jobInfo);
+		std::string cookies = utf8::narrow(link.cookies);
+		if(cookies.empty()) cookies = utf8::narrow(jobInfo->dlpageCookies);
+		std::string userAgent = utf8::narrow(jobInfo->useragent);
+		std::string filename = effectiveFileName(link);
+
+		std::wstring arguments = L"add " + quoteArgument(utf8::widen(utf8::narrow(link.url)));
+		if(!filename.empty())
+		{
+			arguments += L" --name " + quoteArgument(singleLine(utf8::widen(filename)));
+		}
+		if(!referer.empty())
+		{
+			arguments += L" -H " + quoteArgument(singleLine(utf8::widen("Referer: " + referer)));
+		}
+		if(!cookies.empty())
+		{
+			arguments += L" -H " + quoteArgument(singleLine(utf8::widen("Cookie: " + cookies)));
+		}
+		if(!userAgent.empty())
+		{
+			arguments += L" -H " + quoteArgument(singleLine(utf8::widen("User-Agent: " + userAgent)));
+		}
+		return arguments;
+	}
+
+	static bool runAndCapture(const std::wstring &executable, const std::wstring &arguments,
+		DWORD timeoutMs, std::string *output, DWORD *exitCode, bool *timedOut)
+	{
+		output->clear();
+		*exitCode = static_cast<DWORD>(-1);
+		*timedOut = false;
+
+		SECURITY_ATTRIBUTES security;
+		ZeroMemory(&security, sizeof(security));
+		security.nLength = sizeof(security);
+		security.bInheritHandle = TRUE;
+
+		HANDLE outputRead = INVALID_HANDLE_VALUE;
+		HANDLE outputWrite = INVALID_HANDLE_VALUE;
+		if(!CreatePipe(&outputRead, &outputWrite, &security, 0)) return false;
+		if(!SetHandleInformation(outputRead, HANDLE_FLAG_INHERIT, 0))
+		{
+			CloseHandle(outputRead);
+			CloseHandle(outputWrite);
+			return false;
+		}
+
+		HANDLE nullInput = CreateFileW(L"NUL", GENERIC_READ,
+			FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, NULL);
+		if(nullInput == INVALID_HANDLE_VALUE)
+		{
+			CloseHandle(outputRead);
+			CloseHandle(outputWrite);
+			return false;
+		}
+
+		STARTUPINFOW startupInfo;
+		PROCESS_INFORMATION processInfo;
+		ZeroMemory(&startupInfo, sizeof(startupInfo));
+		ZeroMemory(&processInfo, sizeof(processInfo));
+		startupInfo.cb = sizeof(startupInfo);
+		startupInfo.dwFlags = STARTF_USESTDHANDLES;
+		startupInfo.hStdInput = nullInput;
+		startupInfo.hStdOutput = outputWrite;
+		startupInfo.hStdError = outputWrite;
+
+		std::wstring commandLine = L"\"" + executable + L"\" " + arguments;
+		std::vector<wchar_t> command(commandLine.begin(), commandLine.end());
+		command.push_back(L'\0');
+
+		BOOL created = CreateProcessW(NULL, &command[0], NULL, NULL, TRUE,
+			CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, NULL, NULL,
+			&startupInfo, &processInfo);
+		CloseHandle(nullInput);
+		CloseHandle(outputWrite);
+		if(!created)
+		{
+			CloseHandle(outputRead);
+			return false;
+		}
+
+		DWORD startTick = GetTickCount();
+		bool finished = false;
+		char buffer[2048];
+		for(;;)
+		{
+			DWORD available = 0;
+			while(PeekNamedPipe(outputRead, NULL, 0, NULL, &available, NULL) && available > 0)
+			{
+				DWORD bytesRead = 0;
+				DWORD requested = min<DWORD>(available, sizeof(buffer));
+				if(!ReadFile(outputRead, buffer, requested, &bytesRead, NULL) || bytesRead == 0)
+				{
+					break;
+				}
+				output->append(buffer, bytesRead);
+			}
+
+			if(WaitForSingleObject(processInfo.hProcess, 0) == WAIT_OBJECT_0)
+			{
+				finished = true;
+				for(;;)
+				{
+					DWORD available = 0;
+					if(!PeekNamedPipe(outputRead, NULL, 0, NULL, &available, NULL) || available == 0) break;
+					DWORD bytesRead = 0;
+					DWORD requested = min<DWORD>(available, sizeof(buffer));
+					if(!ReadFile(outputRead, buffer, requested, &bytesRead, NULL) || bytesRead == 0) break;
+					output->append(buffer, bytesRead);
+				}
+				break;
+			}
+			if(GetTickCount() - startTick >= timeoutMs)
+			{
+				TerminateProcess(processInfo.hProcess, 1);
+				WaitForSingleObject(processInfo.hProcess, 1000);
+				*timedOut = true;
+				break;
+			}
+			Sleep(25);
+		}
+
+		DWORD code = 0;
+		if(GetExitCodeProcess(processInfo.hProcess, &code)) *exitCode = code;
+		CloseHandle(outputRead);
+		CloseHandle(processInfo.hThread);
+		CloseHandle(processInfo.hProcess);
+		return finished;
+	}
+
+	static bool parseAddResponse(const std::string &output, DWORD exitCode, std::string *error)
+	{
+		size_t first = output.find('{');
+		size_t last = output.rfind('}');
+		if(first == std::string::npos || last == std::string::npos || last < first)
+		{
+			*error = "missing response from ghd";
+			return false;
+		}
+
+		try
+		{
+			Json parsed = Json::Parse(output.substr(first, last - first + 1).c_str());
+			if(!parsed.IsObject())
+			{
+				*error = "unexpected ghd response";
+				return false;
+			}
+			if(parsed.Contains("error"))
+			{
+				std::string message = "request failed";
+				if(parsed["error"].IsObject() && parsed["error"].Contains("message") &&
+					parsed["error"]["message"].IsString())
+				{
+					message = parsed["error"]["message"].AsString();
+				}
+				*error = message;
+				return false;
+			}
+			if(parsed.Contains("result") && parsed["result"].IsArray() &&
+				parsed["result"].Size() > 0 && parsed["result"][0].IsObject() &&
+				parsed["result"][0].Contains("error"))
+			{
+				std::string message = "request failed";
+				const Json &itemError = parsed["result"][0]["error"];
+				if(itemError.IsObject() && itemError.Contains("message") &&
+					itemError["message"].IsString())
+				{
+					message = itemError["message"].AsString();
+				}
+				*error = message;
+				return false;
+			}
+			if(exitCode == 0 && parsed.Contains("result"))
+			{
+				return true;
+			}
+			*error = "ghd returned an unexpected result";
+			return false;
+		}
+		catch(...)
+		{
+			*error = "invalid ghd response";
+			return false;
+		}
+	}
+
+	static bool launchExecutable(const std::wstring &executable, int showCommand)
+	{
+		SHELLEXECUTEINFOW executeInfo;
+		ZeroMemory(&executeInfo, sizeof(executeInfo));
+		executeInfo.cbSize = sizeof(executeInfo);
+		executeInfo.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+		executeInfo.lpFile = executable.c_str();
+		executeInfo.nShow = showCommand;
+
+		BOOL started = ShellExecuteExW(&executeInfo);
+		if(started && executeInfo.hProcess) CloseHandle(executeInfo.hProcess);
+		return started != FALSE;
+	}
+
+public:
+
+	const char * getName() { return "Ghost Downloader"; }
+
+	void check()
+	{
+		findExecutable();
+	}
+
+	void dispatch(const JobInfo *jobInfo)
+	{
+		for(int i = 0; i < jobInfo->dlcount; i++)
+		{
+			if(!utf8::narrow(jobInfo->links[i].postdata).empty())
+			{
+				throw "Ghost Downloader does not support POST download data";
+			}
+		}
+		if(jobInfo->dlcount < 1) return;
+
+		std::wstring executable = findExecutable();
+		std::wstring cli = directoryOf(executable) + L"\\bin\\ghd.exe";
+		if(!fileExists(cli)) throw "Can't find Ghost Downloader CLI (bin\\ghd.exe)";
+
+		for(int i = 0; i < jobInfo->dlcount; i++)
+		{
+			std::wstring arguments = buildAddArguments(jobInfo, jobInfo->links[i]);
+			std::string output;
+			DWORD exitCode = 0;
+			bool timedOut = false;
+			bool finished = runAndCapture(cli, arguments, 35000, &output, &exitCode, &timedOut);
+			if(timedOut) throw "Ghost Downloader CLI timed out";
+			if(!finished) throw "Ghost Downloader CLI did not respond";
+
+			std::string error;
+			if(!parseAddResponse(output, exitCode, &error))
+			{
+				sprintf_s(g_ghostDownloaderError, sizeof(g_ghostDownloaderError),
+					"Ghost Downloader rejected download link %d: %s", i + 1, error.c_str());
+				throw (const char *)g_ghostDownloaderError;
+			}
+		}
+
+		try
+		{
+			launchExecutable(findExecutable(), SW_SHOWNORMAL);
+		}
+		catch(...)
+		{
+		}
+	}
+};
+
+
 class DMSNeatDownloadManager :
 	public DMSupport
 {
@@ -4018,6 +4500,7 @@ void DMSFactory::registerAll()
 	add(new DMSFreshDownload());
 	add(new DMSGetGo());
 	add(new DMSGetRight());
+	add(new DMSGhostDownloader());
 	add(new DMSGigaGet());
 	//add(new DMSHiDownload());
 	add(new DMSInstantGet());
