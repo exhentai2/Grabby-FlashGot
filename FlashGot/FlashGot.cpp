@@ -5226,7 +5226,7 @@ int performJob(const Json &job)
 		}
 
 		{
-			std::string directory = jobInfo.directory ? utf8::narrow(jobInfo.directory) : "";
+			std::string directory = utf8::narrow(jobInfo.directory);
 			jobSummary = "dm=" + jobInfo.dmName + " links=" + std::to_string(jobInfo.dlcount) +
 				" directory=" + directory;
 			if(jobInfo.dlcount > 0)
