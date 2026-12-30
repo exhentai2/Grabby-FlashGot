@@ -29,6 +29,13 @@
 #include "base64.hpp"
 #include <sstream>
 #include <winsock.h>
+#include <oleauto.h>
+#include <tlhelp32.h>
+#include <string.h>
+#include <wchar.h>
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "oleaut32.lib")
+#pragma comment(lib, "uuid.lib")
 
 using namespace std;
 using namespace ggicci;
@@ -184,6 +191,184 @@ std::wstring getConfiguredDownloaderPath(const char *displayName)
 		}
 	}
 	return L"";
+}
+
+
+// ---------------------------------------------------------------------------
+// Launching downloaders at the shell's integrity level
+//
+// Firefox lowers itself to medium integrity on startup, while Explorer (and
+// therefore the taskbar) can run at a higher level (for example with the
+// built-in Administrator account and UAC enabled).  Processes created with
+// ShellExecuteExW inherit the caller's lower level, and UIPI then blocks their
+// Shell_NotifyIcon calls (tray icon never appears) and window messages to
+// higher-level windows.  When such a mismatch is detected, the downloaders are
+// started through the shell's own Shell.Application object instead, which runs
+// them with Explorer's integrity level - just like double-clicking the
+// executable.  On machines where the levels already match nothing changes.
+// ---------------------------------------------------------------------------
+
+#ifndef FG_PROCESS_QUERY_LIMITED_INFORMATION
+#define FG_PROCESS_QUERY_LIMITED_INFORMATION 0x1000
+#endif
+
+struct FgTokenMandatoryLabel
+{
+	SID_AND_ATTRIBUTES Label;
+};
+
+static DWORD fgProcessIntegrityRid(HANDLE process)
+{
+	HANDLE token = NULL;
+	if(!OpenProcessToken(process, TOKEN_QUERY, &token)) return 0;
+
+	const TOKEN_INFORMATION_CLASS integrityClass = static_cast<TOKEN_INFORMATION_CLASS>(25);
+	DWORD rid = 0;
+	DWORD size = 0;
+	GetTokenInformation(token, integrityClass, NULL, 0, &size);
+	if(size > 0)
+	{
+		std::vector<unsigned char> buffer(size);
+		if(GetTokenInformation(token, integrityClass, &buffer[0], size, &size))
+		{
+			FgTokenMandatoryLabel *label = reinterpret_cast<FgTokenMandatoryLabel *>(&buffer[0]);
+			PSID sid = label->Label.Sid;
+			PUCHAR count = sid ? GetSidSubAuthorityCount(sid) : NULL;
+			if(count && *count > 0)
+			{
+				PDWORD sub = GetSidSubAuthority(sid, static_cast<DWORD>(*count - 1));
+				if(sub) rid = *sub;
+			}
+		}
+	}
+	CloseHandle(token);
+	return rid;
+}
+
+static DWORD fgShellIntegrityRid()
+{
+	HWND tray = FindWindowW(L"Shell_TrayWnd", NULL);
+	if(!tray) return 0;
+	DWORD pid = 0;
+	GetWindowThreadProcessId(tray, &pid);
+	if(!pid) return 0;
+	HANDLE process = OpenProcess(FG_PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+	if(!process) return 0;
+	DWORD rid = fgProcessIntegrityRid(process);
+	CloseHandle(process);
+	return rid;
+}
+
+static bool fgNeedsShellLaunch()
+{
+	static int cached = -1;
+	if(cached < 0)
+	{
+		DWORD own = fgProcessIntegrityRid(GetCurrentProcess());
+		DWORD shell = fgShellIntegrityRid();
+		cached = (own != 0 && shell != 0 && own < shell) ? 1 : 0;
+	}
+	return cached == 1;
+}
+
+static bool fgShellLaunch(const std::wstring &executable, const std::wstring &arguments,
+	int showCommand)
+{
+	HRESULT initialized = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+	bool uninitialize = SUCCEEDED(initialized);
+	bool launched = false;
+
+	static const GUID kShellClsid =
+		{ 0x13709620, 0xC279, 0x11CE, { 0xA4, 0x9E, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+	IDispatch *shell = NULL;
+	if(SUCCEEDED(CoCreateInstance(kShellClsid, NULL, CLSCTX_LOCAL_SERVER, IID_IDispatch,
+		reinterpret_cast<void **>(&shell))) && shell)
+	{
+		OLECHAR methodName[] = L"ShellExecute";
+		LPOLESTR names[] = { methodName };
+		DISPID dispid = 0;
+		if(SUCCEEDED(shell->GetIDsOfNames(IID_NULL, names, 1, LOCALE_USER_DEFAULT, &dispid)))
+		{
+			// DISPPARAMS wants the arguments in reverse order:
+			// ShellExecute(File, vArgs, vDir, vOperation, vShow)
+			VARIANT args[5];
+			for(int i = 0; i < 5; i++) VariantInit(&args[i]);
+			args[0].vt = VT_I4;
+			args[0].lVal = showCommand;
+			args[1].vt = VT_BSTR;
+			args[1].bstrVal = SysAllocString(L"open");
+			args[2].vt = VT_BSTR;
+			args[2].bstrVal = SysAllocString(L"");
+			args[3].vt = VT_BSTR;
+			args[3].bstrVal = SysAllocString(arguments.c_str());
+			args[4].vt = VT_BSTR;
+			args[4].bstrVal = SysAllocString(executable.c_str());
+
+			DISPPARAMS params = { args, NULL, 5, 0 };
+			VARIANT result;
+			VariantInit(&result);
+			EXCEPINFO exception;
+			ZeroMemory(&exception, sizeof(exception));
+			UINT argumentError = 0;
+			HRESULT invoked = shell->Invoke(dispid, IID_NULL, LOCALE_USER_DEFAULT,
+				DISPATCH_METHOD | DISPATCH_PROPERTYGET, &params, &result, &exception,
+				&argumentError);
+			if(SUCCEEDED(invoked)) launched = true;
+
+			VariantClear(&result);
+			for(int i = 0; i < 5; i++) VariantClear(&args[i]);
+		}
+		shell->Release();
+	}
+
+	if(uninitialize) CoUninitialize();
+	return launched;
+}
+
+static bool fgProcessRunning(const wchar_t *executableName)
+{
+	HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+	if(snapshot == INVALID_HANDLE_VALUE) return false;
+
+	bool found = false;
+	PROCESSENTRY32W entry;
+	ZeroMemory(&entry, sizeof(entry));
+	entry.dwSize = sizeof(entry);
+	if(Process32FirstW(snapshot, &entry))
+	{
+		do
+		{
+			if(_wcsicmp(entry.szExeFile, executableName) == 0)
+			{
+				found = true;
+				break;
+			}
+		}
+		while(Process32NextW(snapshot, &entry));
+	}
+	CloseHandle(snapshot);
+	return found;
+}
+
+static bool fgPipeExists(const wchar_t *prefix)
+{
+	WIN32_FIND_DATAW data;
+	HANDLE find = FindFirstFileW(L"\\\\.\\pipe\\*", &data);
+	if(find == INVALID_HANDLE_VALUE) return false;
+
+	bool found = false;
+	size_t prefixLength = wcslen(prefix);
+	do
+	{
+		if(_wcsnicmp(data.cFileName, prefix, prefixLength) == 0)
+		{
+			found = true;
+			break;
+		}
+	}
+	while(FindNextFileW(find, &data));
+	FindClose(find);
+	return found;
 }
 
 
@@ -2066,6 +2251,12 @@ private:
 	static bool launchExecutable(const std::wstring &executable, const wchar_t *arguments,
 		int showCommand = SW_HIDE)
 	{
+		if(fgNeedsShellLaunch() &&
+			fgShellLaunch(executable, arguments ? arguments : L"", showCommand))
+		{
+			return true;
+		}
+
 		SHELLEXECUTEINFOW executeInfo;
 		ZeroMemory(&executeInfo, sizeof(executeInfo));
 		executeInfo.cbSize = sizeof(executeInfo);
@@ -2802,13 +2993,21 @@ private:
 		}
 	}
 
-	static bool launchExecutable(const std::wstring &executable, int showCommand)
+	static bool launchExecutable(const std::wstring &executable, const wchar_t *arguments,
+		int showCommand)
 	{
+		if(fgNeedsShellLaunch() &&
+			fgShellLaunch(executable, arguments ? arguments : L"", showCommand))
+		{
+			return true;
+		}
+
 		SHELLEXECUTEINFOW executeInfo;
 		ZeroMemory(&executeInfo, sizeof(executeInfo));
 		executeInfo.cbSize = sizeof(executeInfo);
 		executeInfo.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
 		executeInfo.lpFile = executable.c_str();
+		executeInfo.lpParameters = arguments;
 		executeInfo.nShow = showCommand;
 
 		BOOL started = ShellExecuteExW(&executeInfo);
@@ -2840,6 +3039,28 @@ public:
 		std::wstring cli = directoryOf(executable) + L"\\bin\\ghd.exe";
 		if(!fileExists(cli)) throw "Can't find Ghost Downloader CLI (bin\\ghd.exe)";
 
+		if(fgNeedsShellLaunch() && !fgProcessRunning(
+			executable.substr(executable.find_last_of(L"\\/") + 1).c_str()))
+		{
+			// ghd.exe spawned from here would inherit our lower integrity level and
+			// start Ghost Downloader at that level, where UIPI hides its tray icon.
+			// Start the background instance through the shell first so it runs at
+			// Explorer's level; ghd then only submits the link to that instance.
+			if(!launchExecutable(executable, L"--silence", SW_HIDE))
+			{
+				throw "Can't start Ghost Downloader";
+			}
+			DWORD startTick = GetTickCount();
+			while(!fgPipeExists(L"GhostDownloader-") && GetTickCount() - startTick < 20000)
+			{
+				Sleep(150);
+			}
+			if(!fgPipeExists(L"GhostDownloader-"))
+			{
+				throw "Ghost Downloader did not start in the background";
+			}
+		}
+
 		for(int i = 0; i < jobInfo->dlcount; i++)
 		{
 			std::wstring arguments = buildAddArguments(jobInfo, jobInfo->links[i]);
@@ -2861,7 +3082,7 @@ public:
 
 		try
 		{
-			launchExecutable(findExecutable(), SW_SHOWNORMAL);
+			launchExecutable(findExecutable(), NULL, SW_SHOWNORMAL);
 		}
 		catch(...)
 		{

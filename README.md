@@ -159,6 +159,10 @@ The gateway port and optional access token are read from FluxDown's `agent-state
 
 Ghost Downloader is detected from the `Ghost Downloader` entry in `FlashGot.ini`, then from its `ghostdownloader://` protocol handler registration (`Software\Classes\ghostdownloader\shell\open\command`). FlashGot invokes the bundled CLI `bin\ghd.exe add <url>` once per link, passing the selected filename with `--name` and the referrer, cookies, and User-Agent as `-H` headers. When Ghost Downloader is not running, `ghd` starts it silently and waits for its single-instance channel; after all links are accepted, FlashGot launches `Ghost-Downloader-3.exe` without arguments so the main window is shown. The CLI accepts URLs only, so jobs containing POST download data fail with an explicit error.
 
+### Launcher integrity level
+
+Firefox runs at medium integrity, while Explorer (and the taskbar it hosts) can run at a higher level, for example with the built-in Administrator account and UAC enabled. Processes a browser spawns inherit the lower level, and UIPI then rejects their `Shell_NotifyIcon` calls, so FluxDown and Ghost Downloader start without a tray icon. When FlashGot detects that its own integrity level is below Explorer's, it starts these downloaders through the shell (`Shell.Application`'s `ShellExecute`) instead of `ShellExecuteEx`, so they run at Explorer's level like a double-click would. Ghost Downloader's background instance is started this way before `ghd.exe` submits links (a `ghd.exe` child process cannot be launched at a higher level directly). When the levels already match, nothing changes.
+
 ### Download Master integration
 
 Download Master 7.x is detected through its registered `com.westbyte.downloadmaster` native messaging manifest. The manifest path is read from `Software\Mozilla\NativeMessagingHosts\com.westbyte.downloadmaster`, so the Download Master installation directory is not hardcoded. Older versions can still use the legacy `DMIE.MoveURL` COM integration when the native host is not registered.
