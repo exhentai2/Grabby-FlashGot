@@ -1770,6 +1770,26 @@ private:
 
 	static std::wstring findInstallDir()
 	{
+		std::wstring fromEnvironment = trimPath(environmentValue(L"FLUXDOWN_PATH"));
+		if(!fromEnvironment.empty())
+		{
+			if(fileExists(fromEnvironment))
+			{
+				std::wstring directory = directoryOf(fromEnvironment);
+				if(hasInstallationIn(directory)) return directory;
+			}
+			else
+			{
+				while(fromEnvironment.size() > 3 &&
+					(fromEnvironment[fromEnvironment.size() - 1] == L'\\' ||
+					 fromEnvironment[fromEnvironment.size() - 1] == L'/'))
+				{
+					fromEnvironment.erase(fromEnvironment.size() - 1);
+				}
+				if(hasInstallationIn(fromEnvironment)) return fromEnvironment;
+			}
+		}
+
 		const wchar_t *uninstallKeys[] = {
 			L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{B7E3F2A1-5C4D-4E8F-9A6B-1D2E3F4A5B6C}_is1",
 			L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\FluxDown",
@@ -1821,13 +1841,19 @@ private:
 		throw "Can't find FluxDown installation";
 	}
 
-	static std::wstring stateFilePath()
+	static std::wstring stateFilePath(const std::wstring &installDir)
 	{
 		std::wstring agentDataDir = environmentValue(L"FLUXDOWN_AGENT_DATA_DIR");
 		if(!agentDataDir.empty()) return agentDataDir + L"\\agent-state.json";
 
 		std::wstring dataDir = environmentValue(L"FLUXDOWN_DATA_DIR");
 		if(!dataDir.empty()) return dataDir + L"\\agent\\agent-state.json";
+
+		if(!installDir.empty() &&
+			GetFileAttributesW((installDir + L"\\portable").c_str()) != INVALID_FILE_ATTRIBUTES)
+		{
+			return installDir + L"\\portable_data\\agent\\agent-state.json";
+		}
 
 		std::wstring appData = environmentValue(L"APPDATA");
 		if(appData.empty()) return L"";
@@ -1860,12 +1886,12 @@ private:
 		return true;
 	}
 
-	static GatewaySettings loadGatewaySettings()
+	static GatewaySettings loadGatewaySettings(const std::wstring &installDir)
 	{
 		GatewaySettings settings;
 
 		std::string text;
-		std::wstring path = stateFilePath();
+		std::wstring path = stateFilePath(installDir);
 		if(!path.empty() && readFileW(path, &text))
 		{
 			try
@@ -2078,7 +2104,7 @@ private:
 		return 2;
 	}
 
-	static int ensureGatewayReady(const GatewaySettings &settings)
+	static int ensureGatewayReady(const std::wstring &installDir, const GatewaySettings &settings)
 	{
 		std::string error;
 		int probe = probeGateway(settings.port, settings.token, 1500, &error);
@@ -2090,7 +2116,6 @@ private:
 			throwFluxError("aria2-compatible API is disabled (enable it in FluxDown Settings > API Service)");
 		}
 
-		std::wstring installDir = findInstallDir();
 		std::wstring agent = installDir + L"\\fluxdown-agent.exe";
 		std::wstring desktop = installDir + L"\\fluxdown-desktop.exe";
 		bool launched = false;
@@ -2189,8 +2214,9 @@ public:
 		}
 		if(jobInfo->dlcount < 1) return;
 
-		GatewaySettings settings = loadGatewaySettings();
-		int port = ensureGatewayReady(settings);
+		std::wstring installDir = findInstallDir();
+		GatewaySettings settings = loadGatewaySettings(installDir);
+		int port = ensureGatewayReady(installDir, settings);
 
 		for(int i = 0; i < jobInfo->dlcount; i++)
 		{
@@ -2221,7 +2247,7 @@ public:
 
 		try
 		{
-			showMainWindow(findInstallDir());
+			showMainWindow(installDir);
 		}
 		catch(...)
 		{
