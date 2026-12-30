@@ -31,6 +31,12 @@
 #include <winsock.h>
 #include <oleauto.h>
 #include <tlhelp32.h>
+#include <servprov.h>
+#include <shlguid.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <exdisp.h>
+#include <shldisp.h>
 #include <string.h>
 #include <wchar.h>
 #pragma comment(lib, "ole32.lib")
@@ -271,6 +277,14 @@ static bool fgNeedsShellLaunch()
 	return cached == 1;
 }
 
+#ifndef SVGIO_BACKGROUND
+#define SVGIO_BACKGROUND 0
+#endif
+
+// Runs ShellExecute on the desktop's IShellDispatch2, i.e. inside Explorer,
+// so the launched process inherits Explorer's integrity level.  Creating
+// "Shell.Application" directly would instantiate the dispatch object in this
+// process and keep our own (lower) level, hence the walk through ShellWindows.
 static bool fgShellLaunch(const std::wstring &executable, const std::wstring &arguments,
 	int showCommand)
 {
@@ -278,47 +292,96 @@ static bool fgShellLaunch(const std::wstring &executable, const std::wstring &ar
 	bool uninitialize = SUCCEEDED(initialized);
 	bool launched = false;
 
-	static const GUID kShellClsid =
-		{ 0x13709620, 0xC279, 0x11CE, { 0xA4, 0x9E, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
-	IDispatch *shell = NULL;
-	if(SUCCEEDED(CoCreateInstance(kShellClsid, NULL, CLSCTX_LOCAL_SERVER, IID_IDispatch,
-		reinterpret_cast<void **>(&shell))) && shell)
+	CComPtr<IShellWindows> windows;
+	if(SUCCEEDED(windows.CoCreateInstance(CLSID_ShellWindows, NULL, CLSCTX_LOCAL_SERVER)))
 	{
-		OLECHAR methodName[] = L"ShellExecute";
-		LPOLESTR names[] = { methodName };
-		DISPID dispid = 0;
-		if(SUCCEEDED(shell->GetIDsOfNames(IID_NULL, names, 1, LOCALE_USER_DEFAULT, &dispid)))
+		VARIANT location;
+		VariantInit(&location);
+		location.vt = VT_I4;
+		location.lVal = CSIDL_DESKTOP;
+		VARIANT root;
+		VariantInit(&root);
+		long windowHandle = 0;
+		CComPtr<IDispatch> desktop;
+		if(SUCCEEDED(windows->FindWindowSW(&location, &root, SWC_DESKTOP, &windowHandle,
+			SWFO_NEEDDISPATCH, &desktop)) && desktop)
 		{
-			// DISPPARAMS wants the arguments in reverse order:
-			// ShellExecute(File, vArgs, vDir, vOperation, vShow)
-			VARIANT args[5];
-			for(int i = 0; i < 5; i++) VariantInit(&args[i]);
-			args[0].vt = VT_I4;
-			args[0].lVal = showCommand;
-			args[1].vt = VT_BSTR;
-			args[1].bstrVal = SysAllocString(L"open");
-			args[2].vt = VT_BSTR;
-			args[2].bstrVal = SysAllocString(L"");
-			args[3].vt = VT_BSTR;
-			args[3].bstrVal = SysAllocString(arguments.c_str());
-			args[4].vt = VT_BSTR;
-			args[4].bstrVal = SysAllocString(executable.c_str());
+			CComPtr<IServiceProvider> provider;
+			if(SUCCEEDED(desktop->QueryInterface(IID_IServiceProvider,
+				reinterpret_cast<void **>(&provider))) && provider)
+			{
+				CComPtr<IShellBrowser> browser;
+				if(SUCCEEDED(provider->QueryService(SID_STopLevelBrowser, IID_IShellBrowser,
+					reinterpret_cast<void **>(&browser))) && browser)
+				{
+					CComPtr<IShellView> view;
+					if(SUCCEEDED(browser->QueryActiveShellView(&view)) && view)
+					{
+						CComPtr<IDispatch> background;
+						if(SUCCEEDED(view->GetItemObject(SVGIO_BACKGROUND, IID_IDispatch,
+							reinterpret_cast<void **>(&background))) && background)
+						{
+							CComPtr<IShellFolderViewDual> folderView;
+							if(SUCCEEDED(background->QueryInterface(IID_IShellFolderViewDual,
+								reinterpret_cast<void **>(&folderView))) && folderView)
+							{
+								CComPtr<IDispatch> application;
+								if(SUCCEEDED(folderView->get_Application(&application)) && application)
+								{
+									CComPtr<IShellDispatch2> dispatch;
+									if(SUCCEEDED(application->QueryInterface(IID_IShellDispatch2,
+										reinterpret_cast<void **>(&dispatch))) && dispatch)
+									{
+										std::wstring directory;
+										size_t separator = executable.find_last_of(L"\\/");
+										if(separator != std::wstring::npos)
+										{
+											directory = executable.substr(0, separator);
+										}
 
-			DISPPARAMS params = { args, NULL, 5, 0 };
-			VARIANT result;
-			VariantInit(&result);
-			EXCEPINFO exception;
-			ZeroMemory(&exception, sizeof(exception));
-			UINT argumentError = 0;
-			HRESULT invoked = shell->Invoke(dispid, IID_NULL, LOCALE_USER_DEFAULT,
-				DISPATCH_METHOD | DISPATCH_PROPERTYGET, &params, &result, &exception,
-				&argumentError);
-			if(SUCCEEDED(invoked)) launched = true;
+										BSTR file = SysAllocString(executable.c_str());
+										BSTR argsText = SysAllocString(arguments.c_str());
+										BSTR directoryText = SysAllocString(directory.c_str());
+										BSTR operation = SysAllocString(L"open");
 
-			VariantClear(&result);
-			for(int i = 0; i < 5; i++) VariantClear(&args[i]);
+										VARIANT vArgs;
+										VariantInit(&vArgs);
+										vArgs.vt = VT_BSTR;
+										vArgs.bstrVal = argsText;
+										VARIANT vDir;
+										VariantInit(&vDir);
+										vDir.vt = VT_BSTR;
+										vDir.bstrVal = directoryText;
+										VARIANT vOperation;
+										VariantInit(&vOperation);
+										vOperation.vt = VT_BSTR;
+										vOperation.bstrVal = operation;
+										VARIANT vShow;
+										VariantInit(&vShow);
+										vShow.vt = VT_I4;
+										vShow.lVal = showCommand;
+										VARIANT result;
+										VariantInit(&result);
+
+										if(SUCCEEDED(dispatch->ShellExecute(file, vArgs, vDir,
+											vOperation, vShow, &result)))
+										{
+											launched = true;
+										}
+
+										VariantClear(&result);
+										SysFreeString(file);
+										SysFreeString(argsText);
+										SysFreeString(directoryText);
+										SysFreeString(operation);
+									}
+								}
+							}
+						}
+					}
+				}
+			}
 		}
-		shell->Release();
 	}
 
 	if(uninitialize) CoUninitialize();
