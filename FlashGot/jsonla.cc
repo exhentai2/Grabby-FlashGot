@@ -294,13 +294,51 @@ Json& Json::operator = (bool boo)
 	return *this;
 }
 
+// Escape a string per RFC 8259 so that values containing quotes, backslashes
+// (e.g. Windows paths) or control characters serialize to valid JSON.
+static string JsonEscapeString(const string& str)
+{
+	static const char hexDigits[] = "0123456789abcdef";
+	string escaped;
+	escaped.reserve(str.size() + 8);
+	for (size_t i = 0; i < str.size(); ++i)
+	{
+		unsigned char c = static_cast<unsigned char>(str[i]);
+		switch (c)
+		{
+			case '"': escaped += "\\\""; break;
+			case '\\': escaped += "\\\\"; break;
+			case '\b': escaped += "\\b"; break;
+			case '\f': escaped += "\\f"; break;
+			case '\n': escaped += "\\n"; break;
+			case '\r': escaped += "\\r"; break;
+			case '\t': escaped += "\\t"; break;
+			default:
+			{
+				if (c < 0x20)
+				{
+					escaped += "\\u00";
+					escaped += hexDigits[(c >> 4) & 0xF];
+					escaped += hexDigits[c & 0xF];
+				}
+				else
+				{
+					escaped += static_cast<char>(c);
+				}
+				break;
+			}
+		}
+	}
+	return escaped;
+}
+
 string Json::ToString() const
 {
 	ostringstream oss;
 	switch (kind_)
 	{
 		case kNumber: oss << *static_cast<double*>(data_); break;
-		case kString: oss << "\"" << *static_cast<string*>(data_) << "\""; break;
+		case kString: oss << "\"" << JsonEscapeString(*static_cast<string*>(data_)) << "\""; break;
 		case kBool: oss << boolalpha << *static_cast<bool*>(data_); break;
 		case kNull: oss << "null"; break;
 		case kObject:
@@ -342,7 +380,7 @@ string Json::ToStringOrderedTrimmed() const
 	switch (kind_)
 	{
 		case kNumber: oss << *static_cast<double*>(data_); break;
-		case kString: oss << "\"" << *static_cast<string*>(data_) << "\""; break;
+		case kString: oss << "\"" << JsonEscapeString(*static_cast<string*>(data_)) << "\""; break;
 		case kBool: oss << boolalpha << *static_cast<bool*>(data_); break;
 		case kNull: oss << "null"; break;
 		case kObject:
