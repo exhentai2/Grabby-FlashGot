@@ -5130,32 +5130,6 @@ bool writeUtf8File(const char *path, const std::string &data)
 	return success;
 }
 
-// Append one diagnostic line to %TEMP%\FlashGot.log so that failures can be
-// inspected even when the caller does not capture stderr.
-static void fgLogLine(std::string entry)
-{
-	wchar_t tempPath[MAX_PATH];
-	DWORD length = GetTempPathW(MAX_PATH, tempPath);
-	if(length == 0 || length >= MAX_PATH) return;
-
-	std::wstring logPath = std::wstring(tempPath) + L"FlashGot.log";
-	HANDLE file = CreateFileW(logPath.c_str(), FILE_APPEND_DATA,
-		FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-	if(file == INVALID_HANDLE_VALUE) return;
-
-	SYSTEMTIME now;
-	GetLocalTime(&now);
-	char stamp[64];
-	sprintf_s(stamp, sizeof(stamp), "%04u-%02u-%02u %02u:%02u:%02u ",
-		now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
-
-	std::string line = std::string(stamp) + entry + "\r\n";
-	SetFilePointer(file, 0, NULL, FILE_END);
-	DWORD written = 0;
-	WriteFile(file, line.data(), static_cast<DWORD>(line.size()), &written, NULL);
-	CloseHandle(file);
-}
-
 bool hasStringProperty(const Json &object, const char *name)
 {
 	return object.IsObject() && object.Contains(name) && object[name].IsString();
@@ -5165,7 +5139,6 @@ int performJob(const Json &job)
 {
 	DMSupport *dms = NULL;
 	BOOL completed = FALSE;
-	std::string jobSummary = "job=<unparsed>";
 	g_buf[0] = '\0';
 
 	try 
@@ -5225,17 +5198,6 @@ int performJob(const Json &job)
 			jobInfo.links.push_back(info);
 		}
 
-		{
-			std::string directory = utf8::narrow(jobInfo.directory);
-			jobSummary = "dm=" + jobInfo.dmName + " links=" + std::to_string(jobInfo.dlcount) +
-				" directory=" + directory;
-			if(jobInfo.dlcount > 0)
-			{
-				jobSummary += " url=" + utf8::narrow(jobInfo.links[0].url) +
-					" filename=" + utf8::narrow(jobInfo.links[0].filename);
-			}
-		}
-
 		(dms=createDMS(jobInfo.dmName.c_str()))->dispatch(&jobInfo);
 		completed=TRUE;
 	} 
@@ -5252,15 +5214,13 @@ int performJob(const Json &job)
 	}
 	
 	if(dms) delete dms;
-	
+
 	if(!completed)
 	{
 		if(!g_buf[0]) sprintf_s(g_buf, BUF_SIZE, "Download manager call failed");
 		fprintf(stderr, "%s\n", g_buf);
-		fgLogLine(jobSummary + " status=failed error=" + g_buf);
 		return ERR_JOB_FAILED;
 	}
-	fgLogLine(jobSummary + " status=ok");
 	return 0;
 }
 
@@ -5297,13 +5257,11 @@ int main(int argc, char* argv[])
 		catch(const char *error)
 		{
 			fprintf(stderr, "%s\n", error);
-			fgLogLine(std::string("job=<unparsed> status=failed error=") + (error ? error : ""));
 			return ERR_GENERAL;
 		}
 		catch(...)
 		{
 			fprintf(stderr, "failed to read download data\n");
-			fgLogLine("job=<unparsed> status=failed error=failed to read download data");
 			return ERR_GENERAL;
 		}
 	}
@@ -5321,7 +5279,6 @@ int main(int argc, char* argv[])
 		catch(...)
 		{
 			fprintf(stderr, "failed to read download data\n");
-			fgLogLine("job=<unparsed> status=failed error=failed to read download data");
 			return ERR_GENERAL;
 		}
 	}

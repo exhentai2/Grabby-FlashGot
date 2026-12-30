@@ -137,6 +137,15 @@ Ghost Downloader=D:\Greensoft\Ghost-Downloader
 
 Values may be either the installation folder or the executable path; keys match the downloader names shown in the downloader list (case-insensitive). Entries are optional: a missing or empty entry falls back to automatic detection. The file may be UTF-8 (with or without BOM), UTF-16 LE with BOM, or ANSI; lines starting with `;` or `#` are comments.
 
+### Bundled DownloadPlus user script
+
+The release package also includes `downloadPlus_Fx136.uc.js`, a locally modified copy of the DownloadPlus user script (originally from benzBrake's FirefoxCustomize) that pairs with this FlashGot build:
+
+- adds a `下载器另存为` ("downloader save as") button to the download dialog: picking a folder submits the job immediately with the `directory` field, without touching the normal save flow;
+- pipes the job JSON to FlashGot as UTF-8 (`$OutputEncoding`), so non-ASCII paths and filenames survive the PowerShell pipe.
+
+Install it into the Firefox profile's `chrome\userChromeJS\` folder and restart Firefox.
+
 ### GetRight integration
 
 GetRight uses its legacy `togetright.exe` command-line integration. GET links,
