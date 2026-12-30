@@ -58,6 +58,8 @@ FlashGot.exe --job-json <input-file>
 
 All fields shown above are required; string fields may be empty. `dmName` must exactly match the name of an available downloader returned by `--list-json`, and `dlcount` must equal the number of objects in `links`. `optype` is `0` for one link, `1` for a selection, `2` for all links, or `3` for a quiet download.
 
+An optional top-level `directory` string (absolute path) asks the downloader to save the job to that folder instead of its configured default. FluxDown receives it as the `dir` option of `aria2.addUri`; Ghost Downloader receives it as `--folder`. Other downloaders ignore the field, and when it is absent or empty the downloaders keep using their own default folder.
+
 [FlashGot-downloader-list-example.json](./FlashGot-downloader-list-example.json) shows the downloader list written by `--list-json` (the actual entries depend on the installed applications):
 
 ```json

@@ -2549,9 +2549,11 @@ private:
 		std::string cookies = utf8::narrow(link.cookies);
 		if(cookies.empty()) cookies = utf8::narrow(jobInfo->dlpageCookies);
 		std::string filename = effectiveFileName(link);
+		std::string directory = utf8::narrow(jobInfo->directory);
 
 		Json options = Json::Parse("{}");
 		if(!filename.empty()) options.AddProperty("out", Json(filename));
+		if(!directory.empty()) options.AddProperty("dir", Json(directory));
 		if(!referer.empty()) options.AddProperty("referer", Json(referer));
 		if(!userAgent.empty()) options.AddProperty("user-agent", Json(userAgent));
 		if(!cookies.empty())
@@ -2870,11 +2872,16 @@ private:
 		if(cookies.empty()) cookies = utf8::narrow(jobInfo->dlpageCookies);
 		std::string userAgent = utf8::narrow(jobInfo->useragent);
 		std::string filename = effectiveFileName(link);
+		std::string directory = utf8::narrow(jobInfo->directory);
 
 		std::wstring arguments = L"add " + quoteArgument(utf8::widen(utf8::narrow(link.url)));
 		if(!filename.empty())
 		{
 			arguments += L" --name " + quoteArgument(singleLine(utf8::widen(filename)));
+		}
+		if(!directory.empty())
+		{
+			arguments += L" --folder " + quoteArgument(singleLine(utf8::widen(directory)));
 		}
 		if(!referer.empty())
 		{
@@ -5164,6 +5171,10 @@ int performJob(const Json &job)
 		jobInfo.dlpageReferer = utf8::widen(job["dlpageReferer"].AsString()).c_str();
 		jobInfo.dlpageCookies = utf8::widen(job["dlpageCookies"].AsString()).c_str();
 		jobInfo.useragent = utf8::widen(job["useragent"].AsString()).c_str();
+		if(hasStringProperty(job, "directory"))
+		{
+			jobInfo.directory = utf8::widen(job["directory"].AsString()).c_str();
+		}
 			
 		for(int i=0; i<jobInfo.dlcount; i++)
 		{

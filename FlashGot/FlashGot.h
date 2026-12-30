@@ -59,6 +59,7 @@ typedef struct _JobInfo
 	bstr_t dlpageCookies;
 	bstr_t dlpageReferer;
 	bstr_t useragent;
+	bstr_t directory;
 } JobInfo;
 
 void fail(const char *msg, int code);
