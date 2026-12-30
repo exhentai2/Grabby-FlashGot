@@ -3106,7 +3106,10 @@ public:
 			// start Ghost Downloader at that level, where UIPI hides its tray icon.
 			// Start the background instance through the shell first so it runs at
 			// Explorer's level; ghd then only submits the link to that instance.
-			if(!launchExecutable(executable, L"--silence", SW_HIDE))
+			// --silence keeps the window hidden; use a normal show state anyway so
+			// the process startup info does not suppress the later ShowWindow call
+			// that opens the main window from the activation request.
+			if(!launchExecutable(executable, L"--silence", SW_SHOWNORMAL))
 			{
 				throw "Can't start Ghost Downloader";
 			}
