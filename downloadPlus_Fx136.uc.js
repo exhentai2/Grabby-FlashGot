@@ -2420,26 +2420,33 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
             await this.execWithPowerShell(script, { startHidden: true, silentErrors: true });
         },
         async runNewFlashgotDownload (payload) {
+            // Hand the job straight to FlashGot via a UTF-8 temp file; no PowerShell
+            // process or stdin pipe is involved, so nothing can mangle the encoding.
             const inputPath = handlePath('{TmpD}\\flashgot.job.' + Math.random().toString(36).slice(2) + '.json');
-            const outputPath = handlePath('{TmpD}\\flashgot.job.' + Math.random().toString(36).slice(2) + '.out.txt');
-            const script = [
-                "$ErrorActionPreference = 'Stop'",
-                "$encoding = New-Object System.Text.UTF8Encoding -ArgumentList $false",
-                "$OutputEncoding = $encoding",
-                `$exe = ${this.toPowerShellStringLiteral(this.FLASHGOT_PATH)}`,
-                `$inputPath = ${this.toPowerShellStringLiteral(inputPath)}`,
-                `$outputPath = ${this.toPowerShellStringLiteral(outputPath)}`,
-                "$json = [System.IO.File]::ReadAllText($inputPath, [System.Text.Encoding]::UTF8)",
-                "$result = @($json | & $exe -)",
-                "[System.IO.File]::WriteAllText($outputPath, [string]::Join([Environment]::NewLine, $result), $encoding)",
-            ].join("; ");
-
             try {
                 await IOUtils.writeUTF8(inputPath, payload);
-                return await this.execWithPowerShell(script, { startHidden: true, silentErrors: true, resolveDelay: 1000 });
+                await new Promise((resolve, reject) => {
+                    this.exec(this.FLASHGOT_PATH, ['--job-json', inputPath], {
+                        startHidden: true,
+                        silentErrors: true,
+                        processObserver: {
+                            observe (subject, topic) {
+                                if (topic === "process-finished") {
+                                    resolve(true);
+                                } else {
+                                    reject(new Error(topic));
+                                }
+                            }
+                        },
+                    }).then(started => {
+                        if (!started) {
+                            reject(new Error("failed to launch FlashGot"));
+                        }
+                    }, reject);
+                });
+                return true;
             } finally {
                 await IOUtils.remove(inputPath, { ignoreAbsent: true });
-                await IOUtils.remove(outputPath, { ignoreAbsent: true });
             }
         },
         reloadSupportedManagers: async function (force = false, alert = false, callback) {

@@ -2602,6 +2602,16 @@ public:
 		GatewaySettings settings = loadGatewaySettings(installDir);
 		int port = ensureGatewayReady(installDir, settings);
 
+		// Open the main window while the links are being submitted so it is
+		// already visible (and refreshing) by the time the tasks appear.
+		try
+		{
+			showMainWindow(installDir);
+		}
+		catch(...)
+		{
+		}
+
 		for(int i = 0; i < jobInfo->dlcount; i++)
 		{
 			Json request = createAddUriRequest(i + 1, jobInfo, jobInfo->links[i]);
@@ -2627,14 +2637,6 @@ public:
 					"FluxDown rejected download link %d: %s", i + 1, rpcError.c_str());
 				throw (const char *)g_fluxDownError;
 			}
-		}
-
-		try
-		{
-			showMainWindow(installDir);
-		}
-		catch(...)
-		{
 		}
 	}
 };

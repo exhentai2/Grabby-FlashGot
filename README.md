@@ -142,7 +142,7 @@ Values may be either the installation folder or the executable path; keys match 
 The release package also includes `downloadPlus_Fx136.uc.js`, a locally modified copy of the DownloadPlus user script (originally from benzBrake's FirefoxCustomize) that pairs with this FlashGot build:
 
 - adds a `下载器另存为` ("downloader save as") button to the download dialog: picking a folder submits the job immediately with the `directory` field, without touching the normal save flow;
-- pipes the job JSON to FlashGot as UTF-8 (`$OutputEncoding`), so non-ASCII paths and filenames survive the PowerShell pipe.
+- invokes `FlashGot.exe --job-json <file>` directly instead of piping the job through PowerShell, saving a process launch per download and keeping the job JSON UTF-8 end to end.
 
 Install it into the Firefox profile's `chrome\userChromeJS\` folder and restart Firefox.
 
@@ -164,7 +164,7 @@ The integration sends single and batch GET downloads to AB Download Manager's lo
 
 FluxDown is detected from the `FluxDown` entry in `FlashGot.ini`, its uninstall registration (`InstallLocation` / `DisplayIcon`), `%LOCALAPPDATA%\Programs\FluxDown`, or `%ProgramFiles%\FluxDown`. FlashGot talks to FluxDown's aria2-compatible JSON-RPC endpoint (`POST http://127.0.0.1:<port>/jsonrpc`, default port 17800). If the local API is not reachable, FlashGot starts `fluxdown-agent.exe --autostart` (falling back to `fluxdown-desktop.exe --minimized`) and waits up to 15 seconds for the endpoint to become ready.
 
-The gateway port and optional access token are read from FluxDown's `agent-state.json`; portable installations (a `portable` marker next to the executable) read `portable_data\agent\agent-state.json`. Each GET link is submitted with `aria2.addUri`, preserving the referrer, User-Agent, cookies, and selected filename. After all links are accepted, FlashGot launches `fluxdown-desktop.exe` so the main window shows the new tasks (an already running window is activated through FluxDown's single-instance channel; the step is skipped when the desktop executable is not installed). The aria2-compatible endpoint must be enabled in FluxDown's API Service settings (enabled by default on desktop installs). FluxDown's aria2 API does not accept POST request bodies, so jobs containing POST data fail with an explicit error. If a previous link was already accepted before a later one fails, the accepted task remains in FluxDown.
+The gateway port and optional access token are read from FluxDown's `agent-state.json`; portable installations (a `portable` marker next to the executable) read `portable_data\agent\agent-state.json`. Each GET link is submitted with `aria2.addUri`, preserving the referrer, User-Agent, cookies, and selected filename. FlashGot opens the FluxDown main window while the links are being submitted, so it is already visible while the tasks appear (an already running window is activated through FluxDown's single-instance channel; the step is skipped when the desktop executable is not installed). The aria2-compatible endpoint must be enabled in FluxDown's API Service settings (enabled by default on desktop installs). FluxDown's aria2 API does not accept POST request bodies, so jobs containing POST data fail with an explicit error. If a previous link was already accepted before a later one fails, the accepted task remains in FluxDown.
 
 ### Ghost Downloader integration
 
