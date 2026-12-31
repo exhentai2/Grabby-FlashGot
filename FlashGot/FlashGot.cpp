@@ -456,7 +456,7 @@ static bool fgRunAndCapture(const std::wstring &executable, const std::wstring &
 
 	// Browsers pass the calling origin as argv[1]; an empty argv makes the
 	// host print its help text instead of relaying, so pass a fake one.
-	std::wstring commandLine = L""" + nmh + L"" moz-extension://00000000-0000-0000-0000-000000000000/";
+	std::wstring commandLine = L"\"" + executable + L"\" " + arguments;
 	std::vector<wchar_t> command(commandLine.begin(), commandLine.end());
 	command.push_back(L'\0');
 
@@ -628,7 +628,11 @@ static bool fgNmhExchange(const std::wstring &nmh, const std::string &request,
 	startupInfo.hStdOutput = stdoutWrite;
 	startupInfo.hStdError = nullError;
 
-	std::wstring commandLine = L"\"" + nmh + L"\"";
+	// Browsers pass the calling origin as argv[1]; an empty argv makes the
+	// host print its help text instead of relaying, so pass a fake one.
+	// Browsers pass the calling origin as argv[1]; an empty argv makes the
+	// host print its help text instead of relaying, so pass a fake one.
+	std::wstring commandLine = L"\"" + nmh + L"\" moz-extension://00000000-0000-0000-0000-000000000000/";
 	std::vector<wchar_t> command(commandLine.begin(), commandLine.end());
 	command.push_back(L'\0');
 
