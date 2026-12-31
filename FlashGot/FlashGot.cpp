@@ -519,7 +519,7 @@ static bool fgRunAndCapture(const std::wstring &executable, const std::wstring &
 }
 
 // ---------------------------------------------------------------------------
-// FluxDown Native Messaging (fluxdown-nmh.exe). The host relays framed JSON
+// FluxDown Native Messaging (fluxdown_nmh.exe). The host relays framed JSON
 // (4-byte little-endian length + UTF-8 payload) between stdin/stdout and the
 // FluxDown app's IPC pipe, launching the app itself when it is not running.
 // Going through it needs none of the API service switches and works for
@@ -581,7 +581,7 @@ static bool fgReadFrame(HANDLE pipe, unsigned long deadlineTick, std::string *pa
 	return true;
 }
 
-// Start fluxdown-nmh.exe, send one request frame, and read the answer frame.
+// Start fluxdown_nmh.exe, send one request frame, and read the answer frame.
 static bool fgNmhExchange(const std::wstring &nmh, const std::string &request,
 	DWORD timeoutMs, std::string *response)
 {
@@ -2749,11 +2749,11 @@ public:
 		if(jobInfo->dlcount < 1) return;
 
 		std::wstring installDir = findInstallDir();
-		std::wstring nmh = installDir + L"\\fluxdown-nmh.exe";
+		std::wstring nmh = installDir + L"\\fluxdown_nmh.exe";
 		std::wstring agent = installDir + L"\\fluxdown-agent.exe";
 		if(!fileExists(nmh))
 		{
-			throw "Can't find the FluxDown Native Messaging host (fluxdown-nmh.exe)";
+			throw "Can't find the FluxDown Native Messaging host (fluxdown_nmh.exe)";
 		}
 
 		// Pre-launch the app through the shell so it runs at Explorer's
