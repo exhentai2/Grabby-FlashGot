@@ -3471,10 +3471,10 @@ private:
 		{
 			arguments += L" -c " + quoteArgument(singleLine(utf8::widen(cookies)));
 		}
-		// No -s flag: the app shows its Download File Info dialog with the
-		// submitted values pre-filled. -l keeps the task queued instead of
-		// starting it right away; the user starts it from the dialog or the app.
-		arguments += L" -l";
+		// No -s (silent) and no -l (queue without starting): with both off the
+		// app opens its Download File Info dialog with these values pre-filled
+		// (start now / download later / cancel) and adds nothing until the
+		// user decides there.
 		return arguments;
 	}
 
