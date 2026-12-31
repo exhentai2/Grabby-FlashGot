@@ -2656,25 +2656,26 @@ private:
 
 	static std::string createNmhRequest(const JobInfo *jobInfo)
 	{
-		Json request = Json::Parse("{}");
-		request.AddProperty("msg_id", Json(1));
+		// The app deserializes the whole frame with a flattened payload: the
+		// DownloadRequest fields sit at the top level of the message (and
+		// batch_download carries an "items" array the same way).
 		if(jobInfo->dlcount == 1)
 		{
+			Json request = createNmhItem(jobInfo, jobInfo->links[0]);
 			request.AddProperty("action", Json("download"));
-			request.AddProperty("payload", createNmhItem(jobInfo, jobInfo->links[0]));
+			request.AddProperty("msg_id", Json(1));
+			return request.ToStringOrderedTrimmed();
 		}
-		else
+
+		Json request = Json::Parse("{}");
+		request.AddProperty("action", Json("batch_download"));
+		request.AddProperty("msg_id", Json(1));
+		Json items = Json::Parse("[]");
+		for(int i = 0; i < jobInfo->dlcount; i++)
 		{
-			Json items = Json::Parse("[]");
-			for(int i = 0; i < jobInfo->dlcount; i++)
-			{
-				items.Push(createNmhItem(jobInfo, jobInfo->links[i]));
-			}
-			Json payload = Json::Parse("{}");
-			payload.AddProperty("items", items);
-			request.AddProperty("action", Json("batch_download"));
-			request.AddProperty("payload", payload);
+			items.Push(createNmhItem(jobInfo, jobInfo->links[i]));
 		}
+		request.AddProperty("items", items);
 		return request.ToStringOrderedTrimmed();
 	}
 
