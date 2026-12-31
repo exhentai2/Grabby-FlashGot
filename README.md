@@ -137,7 +137,7 @@ FluxDown=D:\Greensoft\FluxDown-portable
 Ghost Downloader=D:\Greensoft\Ghost-Downloader
 ```
 
-Values may be either the installation folder or the executable path; keys match the downloader names shown in the downloader list (case-insensitive). Entries are optional: a missing or empty entry falls back to automatic detection. The file may be UTF-8 (with or without BOM), UTF-16 LE with BOM, or ANSI; lines starting with `;` or `#` are comments.
+Only **FluxDown**, **Ghost Downloader**, and **Mister** read `FlashGot.ini`; every other downloader ignores the file and keeps its own automatic detection. Values may be either the installation folder or the executable path; keys match the downloader names shown in the downloader list (case-insensitive). Entries are optional: a missing or empty entry falls back to automatic detection. The file may be UTF-8 (with or without BOM), UTF-16 LE with BOM, or ANSI; lines starting with `;` or `#` are comments.
 
 ### Bundled DownloadPlus user script
 
