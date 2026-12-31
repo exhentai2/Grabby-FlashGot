@@ -143,7 +143,7 @@ Only **FluxDown**, **Ghost Downloader**, and **Mister** read `FlashGot.ini`; eve
 
 The release package also includes `downloadPlus_Fx136.uc.js`, a locally modified copy of the DownloadPlus user script (originally from benzBrake's FirefoxCustomize) that pairs with this FlashGot build:
 
-- adds a `下载器另存为` ("downloader save as") button to the download dialog: picking a folder submits the job immediately with the `directory` field, without touching the normal save flow;
+- reworks the download dialog: removes the `下载器另存为` ("downloader save as") and `保存到` ("save to") buttons, hides the native "save file" option and offers a bottom `保存文件` ("save file") button instead, and preselects the FlashGot option when a downloader is available;
 - invokes `FlashGot.exe --job-json <file>` directly instead of piping the job through PowerShell, saving a process launch per download and keeping the job JSON UTF-8 end to end.
 
 Install it into the Firefox profile's `chrome\userChromeJS\` folder and restart Firefox.

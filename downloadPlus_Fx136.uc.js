@@ -19,12 +19,10 @@ userChromeJS.downloadPlus.enableRename 下载对话框启用改名功能
 userChromeJS.downloadPlus.enableEncodeConvert 启用编码转换，如果userChromeJS.downloadPlus.enableRename没开启，这个选项无效
 userChromeJS.downloadPlus.enableDoubleClickToCopyLink 下载对话框双击复制链接
 userChromeJS.downloadPlus.enableCopyLinkButton 下载对话框启用复制链接按钮
-userChromeJS.downloadPlus.enableDoubleClickToSave 双击保存
 userChromeJS.downloadPlus.enableSaveAndOpen 下载对话框启用保存并打开
 userChromeJS.downloadPlus.enableSaveAs 下载对话框启用另存为
-userChromeJS.downloadPlus.enableSaveTo 下载对话框启用保存到
-userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
 */
+// @note            20270101 下载对话框改版：移除下载器另存为与保存到按钮，隐藏原生保存文件选项并改为底部保存文件按钮，默认选中 FlashGot，修复自定义文件名保存流程
 // @note            20260710 修复改名后另存为与回车保存可能产生失败记录和完成记录两条下载历史的问题
 // @note            20260622 Places 下载页增加删除失败/失效下载记录按钮，并跟随下载视图工具栏显示
 // @note            20260528 适配新版 grabby_flashgot.exe 命令行：无参数输出 JSON 下载器列表，下载任务从 stdin 读取 JSON
@@ -56,7 +54,7 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
 // @include         chrome://browser/content/downloads/contentAreaDownloadsView.xhtml
 // @include         chrome://browser/content/downloads/contentAreaDownloadsView.xhtml?SM
 // @include         about:downloads
-// @version         1.0.7
+// @version         1.0.8
 // @compatibility   Firefox 139
 // @icon            data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABd0lEQVQ4T5WTv0/CQBzFXy22Axh+NHXqYJjAYggd2JTYNrK5OTg5GTf/Dv0jHEjUzdnEUHbD1KQaEwYTnAwlhiiIxub0jvCjFCjeeN/3Pn33eschZFWrVZJOpxGPxyFJEjctD2xMCqjZMIzRluu6kGXZ5wkAqIk6kskkNE3zfZAC6JqE+ADUXCqVwPM8E3JcMCAhBO12ewQZKai5UCgglUotbGUIGCZhgOmzhhXreR4sy0K5XB5kpABd18N8vnmtVoNpmmNAPp//F8C27TGgXq+z5judzlKQSCQCVVVZkb6aHxyHCKKIt/MDH+jn2cF334N7coGsVmQzNZdj3sB/sg6zRFeaTETWFHitBj5egNezR2QymfCb2DJBEtkV8OuDEA2bYOOqD1EUZ97awGav1yPvR1HIO38Jvjh8OgTN03tsasXlALdGjOzud7EaA+6uo9iqPEFRlLlvJjCggL3jLtwbIHE5P/qw5Zkl0uF2xYYgCAtfK9X9AmZ+hRG+dHY+AAAAAElFTkSuQmCC
 // @homepageURL     https://github.com/benzBrake/FirefoxCustomize
@@ -67,7 +65,6 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
     let { classes: Cc, interfaces: Ci, utils: Cu, results: Cr } = Components;
     const Services = globalThis.Services;
     const Downloads = globalThis.Downloads || ChromeUtils.importESModule("resource://gre/modules/Downloads.sys.mjs").Downloads;
-    const ctypes = globalThis.ctypes || ChromeUtils.importESModule("resource://gre/modules/ctypes.sys.mjs").ctypes;
     const invalidChars = /[<>:"/\\|?*]/g;
 
     const LANG = {
@@ -116,17 +113,12 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
             // 保存按钮
             "save and open": "保存并打开",
             "save as": "另存为",
-            "save to": "保存到",
-            "downloader save as": "下载器另存为",
-
-            // 目录名称
-            "desktop": "桌面",
-            "downloads folder": "下载",
-            "disk %s": "%s 盘",
+            "save file": "保存文件",
 
             // 通用
             "app name": "DownloadPlus",
             "error": "错误",
+            "ok": "确定",
 
             // 日志
             "log init flashgot integration": "DownloadPlus: 尝试初始化 FlashGot 集成",
@@ -434,9 +426,6 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
         PREF_DOWNLOAD_MANAGERS: 'userChromeJS.downloadPlus.flashgotDownloadManagers',
         ARIA2_CLI_MANAGER_NAME: 'Aria2',
         ARIA2_WEB_MANAGER_NAME: 'Aria2 RPC',
-        SAVE_DIRS: [[Services.dirsvc.get('Desk', Ci.nsIFile).path, LANG.format("desktop")], [
-            Services.dirsvc.get('DfltDwnld', Ci.nsIFile).path, LANG.format("downloads folder")
-        ]],
         DOWNLOAD_MANAGERS: [],
         NEWER_FLASHGOT: false,
         DL_FILE_STRUCTURE: `{num};{download-manager};{is-private};;\n{referer}\n{url}\n{description}\n{cookies}\n{post-data}\n{filename}\n{extension}\n{download-page-referer}\n{download-page-cookies}\n\n\n{user-agent}`,
@@ -794,11 +783,6 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
                 Downloads.getList(Downloads.ALL).then(list => { removeDownloadView(list, downloadView) });
             });
 
-            if (isTrue('userChromeJS.downloadPlus.showAllDrives')) {
-                getAllDrives().forEach(drive => {
-                    this.SAVE_DIRS.push([drive, LANG.format("disk %s", drive.replace(':\\', ""))])
-                });
-            }
             if (isTrue('userChromeJS.downloadPlus.enableFlashgotIntergention')) {
                 console.log(LANG.format("log init flashgot integration"));
                 if (!this.FLASHGOT_PATH && !this.ARIA2_PATH) {
@@ -1461,10 +1445,9 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
             this._setupDialogAccessKeys(dialogFrame);
             await this._setupRenameFeature();
             this._setupCopyLinkFeature();
-            this._setupDoubleClickSave();
             await this._setupFlashgotIntegration();
             this._setupQuickSaveButtons(dialogFrame);
-            this._setupFlashgotSaveAsButton(dialogFrame);
+            this._setupSaveFileButton(dialogFrame);
             this._overrideDialogOKHandler();
             this._forceShowDialogOptions();
 
@@ -1697,18 +1680,6 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
         },
 
         /**
-         * 设置双击保存功能
-         */
-        _setupDoubleClickSave () {
-            if (!isTrue('userChromeJS.downloadPlus.enableDoubleClickToSave')) return;
-
-            $('#save').addEventListener('dblclick', (event) => {
-                const { dialog } = event.target.documentGlobal || event.target.ownerGlobal || event.target.ownerDocument?.defaultView || window;
-                dialog.dialogElement('unknownContentType').getButton("accept").click();
-            });
-        },
-
-        /**
          * 设置 FlashGot 集成功能
          */
         _setupFlashgotIntegration: async function () {
@@ -1749,7 +1720,10 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
                 children.forEach(child => elem.appendChild(child));
                 return elem;
             };
-            const initialManager = downloadPlus.DEFAULT_MANAGER || downloadPlus.DOWNLOAD_MANAGERS[0] || '';
+            const preferredManager = downloadPlus.DEFAULT_MANAGER;
+            const initialManager = downloadPlus.DOWNLOAD_MANAGERS.includes(preferredManager)
+                ? preferredManager
+                : (downloadPlus.DOWNLOAD_MANAGERS[0] || '');
 
             const triggerDownload = (directory = '') => {
                 if (typeof directory !== 'string') directory = '';
@@ -1770,15 +1744,15 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
                     options.directory = directory;
                 }
 
-                downloadPlus.downloadByManager(
+                Promise.resolve(downloadPlus.downloadByManager(
                     $('#flashgotHandler').getAttribute('manager'),
                     source.spec,
                     options
-                );
+                )).catch(ex => {
+                    alerts(ex?.message || String(ex), LANG.format("error"));
+                });
                 close();
             };
-            this._flashgotTriggerDownload = triggerDownload;
-
             // 创建 FlashGot 选项容器
             return createElem('hbox', { id: 'flashgotBox' }, [
                 createElem('radio', {
@@ -1831,22 +1805,33 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
          * 当选择 FlashGot 时禁用"记住选择"复选框
          */
         _setupFlashgotSelectionHandler () {
-            $('#mode').addEventListener("select", () => {
-                const flashgotRadio = $('#flashgotRadio');
-                const rememberChoice = $('#rememberChoice');
+            $('#mode')?.addEventListener("select", () => this._syncFlashgotSelectionState());
+        },
 
-                if (flashgotRadio?.selected) {
-                    rememberChoice.disabled = true;
-                    rememberChoice.checked = false;
-                } else {
-                    rememberChoice.disabled = false;
+        /**
+         * 根据当前是否选中 FlashGot 同步"记住选择"复选框状态
+         * 切换回其他选项时恢复之前的勾选状态
+         */
+        _syncFlashgotSelectionState () {
+            const flashgotRadio = $('#flashgotRadio');
+            const rememberChoice = $('#rememberChoice');
+            if (!flashgotRadio || !rememberChoice) return;
+
+            if (flashgotRadio.selected) {
+                if (!rememberChoice.disabled) {
+                    this._rememberChoiceWasChecked = rememberChoice.checked;
                 }
-            });
+                rememberChoice.disabled = true;
+                rememberChoice.checked = false;
+            } else if (rememberChoice.disabled) {
+                rememberChoice.disabled = false;
+                rememberChoice.checked = Boolean(this._rememberChoiceWasChecked);
+            }
         },
 
         /**
          * 设置快速保存按钮
-         * 包括"保存并打开"、"另存为"、"保存到"
+         * 包括"保存并打开"、"另存为"
          * @param {Element} dialogFrame - 对话框框架元素
          */
         _setupQuickSaveButtons (dialogFrame) {
@@ -1856,10 +1841,6 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
 
             if (isTrue('userChromeJS.downloadPlus.enableSaveAs')) {
                 this._createSaveAsButton(dialogFrame);
-            }
-
-            if (isTrue('userChromeJS.downloadPlus.enableSaveTo')) {
-                this._createSaveToButton(dialogFrame);
             }
         },
 
@@ -1879,9 +1860,8 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
             saveAndOpen.addEventListener('click', () => {
                 const browserWindow = Services.wm.getMostRecentWindow("navigator:browser");
                 browserWindow.DownloadPlus.URLS_FOR_OPEN.push(dialog.mLauncher.source.asciiSpec);
-                dialog.dialogElement('save').click();
-                dialogFrame.getButton("accept").disabled = 0;
-                dialogFrame.getButton("accept").click();
+                this._selectSaveOption();
+                this._triggerDialogAccept(dialogFrame);
             });
 
             dialogFrame.getButton('extra2').before(saveAndOpen);
@@ -1906,51 +1886,78 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
         },
 
         /**
-         * 创建"下载器另存为"按钮
-         * 仅当点击该按钮时才选择目录并随任务传给 FlashGot 下载器
+         * 创建"保存文件"按钮，并隐藏原生的"保存文件"单选项
+         * 原生选项只是挪到下方按钮，保留 DOM 以便对话框内部逻辑继续引用
+         * @param {Element} dialogFrame - 对话框框架元素
          */
-        _setupFlashgotSaveAsButton (dialogFrame) {
-            if (!document.getElementById('flashgotRadio') || !this._flashgotTriggerDownload) return;
+        _setupSaveFileButton (dialogFrame) {
+            const saveRadio = document.getElementById('save');
+            if (saveRadio) {
+                saveRadio.hidden = true;
+            }
 
-            const self = this;
-            const flashgotSaveAs = createEl(document, 'button', {
-                id: 'flashgot-save-as',
-                label: LANG.format("downloader save as"),
-                oncommand: function () {
-                    self._triggerFlashgotSaveAsDialog();
+            // 原生的保存专用模式会把"确定"按钮改成"保存文件"，这里统一恢复为"确定"，
+            // 保存动作交给下方新增的"保存文件"按钮
+            const accept = dialogFrame.getButton('accept');
+            if (accept?.getAttribute('icon') === 'save') {
+                accept.setAttribute('label', LANG.format("ok"));
+                accept.removeAttribute('icon');
+            }
+
+            const saveFile = createEl(document, 'button', {
+                id: 'save-file',
+                label: LANG.format("save file"),
+                accesskey: 'S',
+                oncommand: () => {
+                    this._selectSaveOption();
+                    this._triggerDialogAccept(dialogFrame);
                 }
             });
-            dialogFrame.getButton('extra2').before(flashgotSaveAs);
+            dialogFrame.getButton('extra2').before(saveFile);
+            this._syncHiddenSaveSelection();
         },
 
         /**
-         * 弹出文件夹选择框，选好后立即用当前 FlashGot 下载器下载到该目录
+         * 选中原生"保存文件"选项（元素隐藏但仍是有效的单选状态）
          */
-        _triggerFlashgotSaveAsDialog () {
-            const picker = Cc["@mozilla.org/filepicker;1"].createInstance(Ci.nsIFilePicker);
-            let parent = window;
-            try {
-                parent = window.browsingContext || window;
-            } catch (ex) { }
-            picker.init(parent, LANG.format("downloader save as"), Ci.nsIFilePicker.modeGetFolder);
-            try {
-                picker.displayDirectory = Services.dirsvc.get('DfltDwnld', Ci.nsIFile);
-            } catch (ex) { }
-            picker.open((result) => {
-                if (result !== Ci.nsIFilePicker.returnOK) return;
-                const directory = picker.file?.path;
-                if (!directory) return;
-                $('#flashgotRadio').click();
-                this._flashgotTriggerDownload(directory);
-            });
+        _selectSaveOption () {
+            const saveRadio = document.getElementById('save');
+            const mode = document.getElementById('mode');
+            if (!saveRadio || !mode) return;
+            mode.selectedItem = saveRadio;
+        },
+
+        /**
+         * 触发对话框的确认按钮
+         * @param {Element} dialogFrame - 对话框框架元素
+         */
+        _triggerDialogAccept (dialogFrame) {
+            const accept = dialogFrame.getButton('accept');
+            if (!accept) return;
+            accept.disabled = false;
+            accept.click();
+        },
+
+        /**
+         * 原生默认选中"保存文件"时，把选中项切换到可见的 FlashGot 选项
+         * 避免中间的单选项看起来一个都没选中
+         */
+        _syncHiddenSaveSelection () {
+            const saveRadio = document.getElementById('save');
+            if (!saveRadio || !saveRadio.selected) return;
+
+            const flashgotRadio = document.getElementById('flashgotRadio');
+            if (!flashgotRadio || flashgotRadio.disabled) return;
+
+            flashgotRadio.click();
+            this._syncFlashgotSelectionState();
         },
 
         /**
          * 触发"另存为"对话框
          */
         _triggerSaveAsDialog (customFilename) {
-            const fileName = customFilename?.replace(invalidChars, '_') ||
-                $("#locationText")?.value?.replace(invalidChars, '_') ||
+            const fileName = String(customFilename || $("#locationText")?.value || "").trim().replace(invalidChars, '_') ||
                 dialog.mLauncher.suggestedFileName;
 
             this._prepareLauncherSaveToDisk();
@@ -1985,95 +1992,21 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
         },
 
         /**
-         * 创建"保存到"按钮及菜单
-         * @param {Element} dialogFrame - 对话框框架元素
+         * 处理自定义文件名的保存
+         * 交给原生 promptForSaveToFileAsync：开启"使用默认下载目录"时直接保存
+         * 并自动避让重名，否则弹出另存为对话框
+         * @param {string} customFilename - 自定义文件名
          */
-        _createSaveToButton (dialogFrame) {
-            const saveTo = createEl(document, 'button', {
-                id: 'save-to',
-                part: 'dialog-button',
-                size: 'small',
-                label: LANG.format("save to"),
-                type: 'menu',
-                accesskey: 'T'
-            });
+        _handleCustomFilename (customFilename) {
+            const fileName = String(customFilename || '').trim().replace(invalidChars, '_');
+            if (!fileName) {
+                this._triggerSaveAsDialog();
+                return;
+            }
 
-            const saveToMenu = this._createSaveToMenu();
-            saveTo.appendChild(saveToMenu);
-            dialogFrame.getButton('cancel').before(saveTo);
-        },
-
-        /**
-         * 创建"保存到"菜单
-         * @returns {Element} 菜单元素
-         */
-        _createSaveToMenu () {
-            const saveToMenu = createEl(document, 'menupopup');
-
-            // 添加样式表
-            saveToMenu.appendChild(createEl(document, "html:link", {
-                rel: "stylesheet",
-                href: "chrome://global/skin/global.css"
-            }));
-            saveToMenu.appendChild(createEl(document, "html:link", {
-                rel: "stylesheet",
-                href: "chrome://global/content/elements/menupopup.css"
-            }));
-
-            // 为每个保存目录创建菜单项
-            const browserWindow = Services.wm.getMostRecentWindow("navigator:browser");
-            browserWindow.DownloadPlus.SAVE_DIRS.forEach(([dirPath, dirName]) => {
-                this._createSaveToMenuItem(saveToMenu, dirPath, dirName);
-            });
-
-            return saveToMenu;
-        },
-
-        /**
-         * 创建"保存到"菜单项
-         * @param {Element} menu - 菜单容器
-         * @param {string} dirPath - 目录路径
-         * @param {string} dirName - 目录名称
-         */
-        _createSaveToMenuItem (menu, dirPath, dirName) {
-            const menuitem = createEl(document, "menuitem", {
-                label: dirName || (dirPath.match(/[^\\/]+$/) || [dirPath])[0],
-                dir: dirPath,
-                image: "moz-icon:file:///" + dirPath + "\\",
-                class: "menuitem-iconic",
-                onclick: function () {
-                    const targetDir = this.getAttribute('dir');
-                    const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
-
-                    // 处理相对路径
-                    let fullPath = targetDir.replace(/^\./,
-                        Cc["@mozilla.org/file/directory_service;1"]
-                            .getService(Ci.nsIProperties)
-                            .get("ProfD", Ci.nsIFile).path
-                    );
-
-                    // 确保路径以反斜杠结尾
-                    fullPath = fullPath.endsWith("\\") ? fullPath : fullPath + "\\";
-
-                    // 获取文件名
-                    const fileName = $("#locationText")?.value?.replace(invalidChars, '_') ||
-                        dialog.mLauncher.suggestedFileName;
-
-                    file.initWithPath(fullPath + fileName);
-
-                    // 设置 MIME 信息
-                    if (dialog.mLauncher.MIMEInfo) {
-                        dialog.mLauncher.MIMEInfo.preferredAction = Ci.nsIMIMEInfo.saveToDisk;
-                        dialog.mLauncher.MIMEInfo.alwaysAskBeforeHandling = false;
-                    }
-
-                    dialog.mLauncher.saveDestinationAvailable(file);
-                    dialog.onCancel = function () { };
-                    close();
-                }
-            });
-
-            menu.appendChild(menuitem);
+            this._prepareLauncherSaveToDisk();
+            dialog.promptForSaveToFileAsync(dialog.mLauncher, dialog.mContext, fileName, null, false);
+            close();
         },
 
         /**
@@ -2107,35 +2040,16 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
         },
 
         /**
-         * 处理自定义文件名的保存
-         * @param {string} customFilename - 自定义文件名
-         */
-        _handleCustomFilename: async function (customFilename) {
-            const fileName = customFilename.replace(invalidChars, '_');
-
-            // 如果使用默认下载目录
-            if (isTrue('browser.download.useDownloadDir')) {
-                this._prepareLauncherSaveToDisk();
-                const downloadDir = await Downloads.getPreferredDownloadsDirectory();
-                const file = await IOUtils.getFile(downloadDir);
-                file.append(fileName);
-                return dialog.mLauncher.saveDestinationAvailable(file);
-            }
-
-            // 否则显示另存为对话框
-            this._triggerSaveAsDialog(fileName);
-        },
-
-        /**
          * 强制显示对话框选项
-         * 确保打开/保存/FlashGot 选项可见
+         * 确保打开/FlashGot 选项可见，并处理被隐藏的保存选项默认选中状态
          */
         _forceShowDialogOptions () {
-            const self = this;
+            this._syncHiddenSaveSelection();
             setTimeout(() => {
                 document.getElementById("normalBox")?.removeAttribute("collapsed");
+                this._syncHiddenSaveSelection();
                 window.sizeToContent();
-            }, self.DIALOG_RENDER_DELAY);
+            }, this.DIALOG_RENDER_DELAY);
         },
         handleEvent: async function (event) {
             this._log("handleEvent", event.type, event.target.id);
@@ -2584,16 +2498,16 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
             let referer = '', postData = '', fileName = '', extension = '', downloadPageReferer = '', downloadPageCookies = '';
             if (options.referer) {
                 referer = options.referer;
-            } else if (options.mBrowser) {
-                const { mBrowser, mContentData } = options;
-                referer = mBrowser.currentURI.spec;
-                downloadPageReferer = mContentData?.referrerInfo?.originalReferrer?.spec || '';
             } else if (options.mLauncher) {
                 const { mLauncher, mSourceContext } = options;
                 downloadPageReferer = mSourceContext?.currentURI?.spec || '';
                 referer = mLauncher?.source?.referrerInfo?.originalReferrer?.spec || referer;
                 fileName = options.fileName || mLauncher.suggestedFileName;
                 try { extension = mLauncher.MIMEInfo.primaryExtension; } catch (e) { }
+            } else if (options.mBrowser) {
+                const { mBrowser, mContentData } = options;
+                referer = mBrowser.currentURI.spec;
+                downloadPageReferer = mContentData?.referrerInfo?.originalReferrer?.spec || '';
             }
             if (options.downloadPageReferer) {
                 downloadPageReferer = options.downloadPageReferer;
@@ -2799,34 +2713,6 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
 
     function isTrue (pref, defaultValue = true) {
         return Services.prefs.getBoolPref(pref, defaultValue) === true;
-    }
-
-    /**
-     * 获取所有盘符，用到 dll 调用，只能在 windows 下使用
-     *
-     * @system windows
-     * @returns {Array<string>} 所有盘符数组
-     */
-    function getAllDrives () {
-        if (!AppConstants.platform.startsWith("win")) {
-            return [];
-        }
-        const lib = ctypes.open("kernel32.dll");
-        const GetLogicalDriveStringsW = lib.declare('GetLogicalDriveStringsW', ctypes.winapi_abi, ctypes.unsigned_long, ctypes.uint32_t, ctypes.char16_t.ptr);
-        const buffer = new (ctypes.ArrayType(ctypes.char16_t, 1024))();
-        const returnValue = GetLogicalDriveStringsW(buffer.length, buffer);
-        const resultLen = parseInt(returnValue.toString() || "0");
-        let driveArray = [];
-        if (!resultLen) {
-            lib.close();
-            return driveArray;
-        }
-        for (let i = 0; i < resultLen; i++) {
-            driveArray[i] = buffer.addressOfElement(i).contents;
-        }
-        driveArray = driveArray.join('').split('\0').filter(item => item.length);
-        lib.close();
-        return driveArray;
     }
 
     /**
@@ -3702,6 +3588,9 @@ menuseparator:not([hidden=true])+#FlashGot-DownloadManagers-Separator,
 }
 #basicBox {
     display: none;
+}
+#save {
+    display: none !important;
 }
 #completeLinkDescription {
     max-width: 340px;
