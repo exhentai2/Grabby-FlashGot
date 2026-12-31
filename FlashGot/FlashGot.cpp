@@ -454,7 +454,9 @@ static bool fgRunAndCapture(const std::wstring &executable, const std::wstring &
 	startupInfo.hStdOutput = outputWrite;
 	startupInfo.hStdError = outputWrite;
 
-	std::wstring commandLine = L"\"" + executable + L"\" " + arguments;
+	// Browsers pass the calling origin as argv[1]; an empty argv makes the
+	// host print its help text instead of relaying, so pass a fake one.
+	std::wstring commandLine = L""" + nmh + L"" moz-extension://00000000-0000-0000-0000-000000000000/";
 	std::vector<wchar_t> command(commandLine.begin(), commandLine.end());
 	command.push_back(L'\0');
 
