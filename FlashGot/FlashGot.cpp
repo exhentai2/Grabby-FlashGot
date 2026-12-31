@@ -3266,7 +3266,7 @@ private:
 	static std::wstring findInstallDir()
 	{
 		std::wstring directory = directoryFromCandidate(
-			getConfiguredDownloaderPath("Mister Download Manager"));
+			getConfiguredDownloaderPath("Mister"));
 		if(!directory.empty()) return directory;
 
 		const HKEY bases[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
@@ -3520,7 +3520,7 @@ private:
 
 public:
 
-	const char * getName() { return "Mister Download Manager"; }
+	const char * getName() { return "Mister"; }
 
 	void check()
 	{

@@ -2304,6 +2304,7 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
                     manager: name.trim().replace(/\s+/g, '-'),
                     dynamic: true,
                 };
+                obj.class = 'downloader-item menuitem-iconic';
                 if (popup.id === "DownloadPlus-Btn-Popup") {
                     obj.type = 'radio';
                     obj.oncommand = () => {
@@ -2314,7 +2315,6 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
                     obj.oncommand = () => {
                         this.downloadByManager(name);
                     }
-                    obj.class = 'downloader-item menuitem-iconic';
                 }
                 let item = createEl(popup.ownerDocument, 'menuitem', obj);
                 popup.insertBefore(item, sep);
@@ -3630,6 +3630,15 @@ userChromeJS.downloadPlus.showAllDrives 下载对话框显示所有驱动器
 }
 .downloader-item[manager="Aria2-RPC"]{
     list-style-image: url('data:image/png;base64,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')
+}
+.downloader-item[manager="FluxDown"] {
+    list-style-image: url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAACGUlEQVR4nHWSvWsUQRjGn3c+sru36hEiKBap7o+IJlWsrTRibLRSAukVLdZTEEGxsRGt7CQpLdJEEPwAC8FGOy0EK4OKuctedmfmlZm53EcueWGL2Zn3fZ7fzENLS2tyff2inSvKls7kBXbUdHVFAgLj5QAIsFKGTL3xrmi8R1EI8lun72wvq6zxhEjMgIctFHYBHvkX1s44W1UPPxT5TZq7X7akE5+F1LmtSuP7Bpocm+WYGQaRFCpLqSrLZSVrviTTqdz0dgwRqeEx4GjimwmdHo8YIzA76yxIMK0IAh3rnx8oe7BeBbTPJ3i5miBNAOuGSER+CgSDjwgQ7GjzmIMUaGb+9MFFBCs80iH7MC4qH1oM2v9WofylKRFRvG2/9t8ewmiJiaEM/O4wtjoM4+EA/OkytrYZtZkcokZ4gt3pnHBtUYdLPDUd+VfOakgibH6x+PrTIdEHOGAGlERQKivG9UWFk00KWbiyoDF7nPD9l4NW48ES++2nGni8UeP5G5+pyP7xm8XqiyogiAkE3stIjIJX9MpPX9eYnSG0ThBurVXIE0DLmM5+hfeh+Xv/FoTM3zqzy8zsQPGe/H14pFQT/nYZ6VRsDgaYrMozbbvl7bA+0+4+0I3GDedde44QtejJ9QcNlJkhpwhVd2dTu8Y5KgoW7Ta5+bu7l4Wmq864Jtj5qIYpYVCkC/okhGHYV70f2aNPz6j+D8d34jUizwFVAAAAAElFTkSuQmCC');
+}
+.downloader-item[manager="Ghost-Downloader"] {
+    list-style-image: url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAACOElEQVR4nH1Tv2sUQRT+3uzs3u3dZU9NtBNBLmlSxD/gegtNJ8GooF2wtVGIJIWFgnaWdoFESCMimBRqE2yCSLRRRASroHcB11zusrsz82Tmfq1e8MGy7M573/u+770hrK97mJvTJ5+v1BCVLrE2VWQZAYS/gwFBICkVVLrROH/tLZaXhcua2Fibp1L4GALjNs+Fg+iCuF/cPwCgteF28rB54eodijZXaoEX7JD0y9w5VBDD1poZzAwpRI6IZSIEVSrE8f68DFhepmKxzK0DBUEyRxhV6cMTAr+zdEAMRBZEI1PERDcFSEQuv88XViqhrRSenKtju34RJelDscm5QgSjBZgrAmx0V/GIZY7BiaAwetjDIIK24o48t6GY3fOfoJw7w5BEkCTQR+9/H9VJjFJn/EwP0Uo6yNi4f400QTNpIzV5H3rN0OcCIGPGRFDA4uQMDpTCmbACIsLS1Aw8Ijzb/Y738R5C4Q2mIoadAZ8EfiQdtJTC3akZnA7LMGxw6+w0JssRPrdiBLniEQkMRuhJLH16h/tfP/b8EHjT3MXs9msnwRbwPxK4W81uNHbzToVl3PvyAbVShOmxY7i+s4VISvhCwAymQs4gOv5ytS4LwRZnGQPWNava+mGcpJInsZcm7m1sL1tv51+NfPMrXuxdptUHFI3dRpr2E5yptoXtaIG0XdburQLCIjjef9UsJLOWswCRGd98eoUK/g0oVYXWZPMdult9t3ld7lIqYvOi8S1+hIWF7A9Ffepxku6fqgAAAABJRU5ErkJggg==');
+}
+.downloader-item[manager="Mister"] {
+    list-style-image: url('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAACSUlEQVR4nI1TO2sVQRT+ztmd+9p7bzSxCiGCxE5BfFVWUXwUsZJgRFCxEH+AKLG4IgiCdpYh2lnEwkLwAWKjKcQUtjY2RoggIvfubu7enZkjM7tXvD7AUyxnZs985/u+M0MrKwjm52G+L7VnGjV9SoTGBjmI8ZdgIAygjaFnjQvxaqcDJrffW44WGnXcY6IJ/EfkRmyW4U7rYnKNNpfaMxTq90pxlGaiCUS+v5jRU56TQKwgYHA9Iop7shCaQJ+OahwlqWgmhBAN5H1ANQAKfmnbA7gCYgUrMNBCzLjMBGp7aMDLgWqCp0/4Ygx6QJ4AOgVPHQdFU0UpgUTAEDRDAI5rQVvHqM4+RLD9JAbvFkGVLeDxXdAfHqB65BEkWUf/8UFI9s11coJMCCk7+xCgutVnlQO3ALFeRjB5uPitWqOyira/B0F0Cul+LIrFQkwKiT8B7AjbkWoeWTl5rHxR/+kxSPLZu589n4P9ugYKo4LVPwHITa/vC8OdZ33uIpicBW3bC8njn14PI/xDQVDzRWrfjZKVhdp/s0wHox6MAIj4w/nbK8iFEUwfhdqz6CWY9RfI1zqg2gREu/sQlJN3AFJkIgLiEHZjFSIWduMNqLUDPL4b2atzkM0vnj25C+bsp8JN6i43DzWUvM60x7Bg9z4YMBnAChTWi7mr0kCxDsc0mqSSrr0+fEy3m026KnnJxO+6jxSH3PhK951SrhKS2L6MKJ3zV9LRSe9HZ8KKnLeGxrR2HId2F0DspDIQuOds5Uk9S+/SJeQ/ACYr9ovP20QtAAAAAElFTkSuQmCC');
 }
 menuseparator:not([hidden=true])+#FlashGot-DownloadManagers-Separator,
 #context-media-eme-learnmore:has(~ #FlashGot-ContextMenu[hide-eme-sep=true]) {
