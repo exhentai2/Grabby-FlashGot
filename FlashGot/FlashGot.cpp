@@ -410,27 +410,6 @@ static bool fgProcessRunning(const wchar_t *executableName)
 	return found;
 }
 
-static bool fgPipeExists(const wchar_t *prefix)
-{
-	WIN32_FIND_DATAW data;
-	HANDLE find = FindFirstFileW(L"\\\\.\\pipe\\*", &data);
-	if(find == INVALID_HANDLE_VALUE) return false;
-
-	bool found = false;
-	size_t prefixLength = wcslen(prefix);
-	do
-	{
-		if(_wcsnicmp(data.cFileName, prefix, prefixLength) == 0)
-		{
-			found = true;
-			break;
-		}
-	}
-	while(FindNextFileW(find, &data));
-	FindClose(find);
-	return found;
-}
-
 
 // Run a command line, capture its combined stdout/stderr, and wait (up to
 // timeoutMs) for it to exit. Shared by the CLI-based download manager adapters.
@@ -537,6 +516,257 @@ static bool fgRunAndCapture(const std::wstring &executable, const std::wstring &
 	CloseHandle(processInfo.hThread);
 	CloseHandle(processInfo.hProcess);
 	return finished;
+}
+
+// ---------------------------------------------------------------------------
+// FluxDown Native Messaging (fluxdown-nmh.exe). The host relays framed JSON
+// (4-byte little-endian length + UTF-8 payload) between stdin/stdout and the
+// FluxDown app's IPC pipe, launching the app itself when it is not running.
+// Going through it needs none of the API service switches and works for
+// portable copies; external captures land in the app's confirm dialog unless
+// its "免打扰下载" preference is enabled.
+
+static bool fgWriteFrame(HANDLE file, const std::string &payload)
+{
+	unsigned char header[4];
+	header[0] = (unsigned char)(payload.size() & 0xff);
+	header[1] = (unsigned char)((payload.size() >> 8) & 0xff);
+	header[2] = (unsigned char)((payload.size() >> 16) & 0xff);
+	header[3] = (unsigned char)((payload.size() >> 24) & 0xff);
+	DWORD written = 0;
+	if(!WriteFile(file, header, sizeof(header), &written, NULL) || written != sizeof(header))
+	{
+		return false;
+	}
+	return WriteFile(file, payload.data(), (DWORD)payload.size(), &written, NULL) &&
+		written == payload.size();
+}
+
+// Read one frame from a pipe, giving up once deadlineTick (an absolute
+// GetTickCount() value) has passed.
+static bool fgReadFrame(HANDLE pipe, unsigned long deadlineTick, std::string *payload)
+{
+	payload->clear();
+	std::string buffer;
+	size_t needed = 4;
+	while(buffer.size() < needed)
+	{
+		if((int)(GetTickCount() - deadlineTick) >= 0) return false;
+
+		DWORD available = 0;
+		if(!PeekNamedPipe(pipe, NULL, 0, NULL, &available, NULL)) return false;
+		if(available == 0)
+		{
+			Sleep(20);
+			continue;
+		}
+
+		char chunk[4096];
+		DWORD requested = min<DWORD>(available, sizeof(chunk));
+		DWORD bytesRead = 0;
+		if(!ReadFile(pipe, chunk, requested, &bytesRead, NULL) || bytesRead == 0) return false;
+		buffer.append(chunk, bytesRead);
+
+		if(needed == 4 && buffer.size() >= 4)
+		{
+			unsigned long length = (unsigned long)(unsigned char)buffer[0] |
+				((unsigned long)(unsigned char)buffer[1] << 8) |
+				((unsigned long)(unsigned char)buffer[2] << 16) |
+				((unsigned long)(unsigned char)buffer[3] << 24);
+			if(length == 0 || length > 1024u * 1024u) return false;
+			needed = 4 + length;
+		}
+	}
+	payload->assign(buffer, 4, buffer.size() - 4);
+	return true;
+}
+
+// Start fluxdown-nmh.exe, send one request frame, and read the answer frame.
+static bool fgNmhExchange(const std::wstring &nmh, const std::string &request,
+	DWORD timeoutMs, std::string *response)
+{
+	response->clear();
+
+	SECURITY_ATTRIBUTES security;
+	ZeroMemory(&security, sizeof(security));
+	security.nLength = sizeof(security);
+	security.bInheritHandle = TRUE;
+
+	HANDLE stdinRead = INVALID_HANDLE_VALUE;
+	HANDLE stdinWrite = INVALID_HANDLE_VALUE;
+	HANDLE stdoutRead = INVALID_HANDLE_VALUE;
+	HANDLE stdoutWrite = INVALID_HANDLE_VALUE;
+	if(!CreatePipe(&stdinRead, &stdinWrite, &security, 0) ||
+		!SetHandleInformation(stdinWrite, HANDLE_FLAG_INHERIT, 0))
+	{
+		if(stdinRead != INVALID_HANDLE_VALUE) CloseHandle(stdinRead);
+		if(stdinWrite != INVALID_HANDLE_VALUE) CloseHandle(stdinWrite);
+		return false;
+	}
+	if(!CreatePipe(&stdoutRead, &stdoutWrite, &security, 0) ||
+		!SetHandleInformation(stdoutRead, HANDLE_FLAG_INHERIT, 0))
+	{
+		CloseHandle(stdinRead);
+		CloseHandle(stdinWrite);
+		if(stdoutRead != INVALID_HANDLE_VALUE) CloseHandle(stdoutRead);
+		if(stdoutWrite != INVALID_HANDLE_VALUE) CloseHandle(stdoutWrite);
+		return false;
+	}
+
+	HANDLE nullError = CreateFileW(L"NUL", GENERIC_WRITE,
+		FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, NULL);
+
+	STARTUPINFOW startupInfo;
+	PROCESS_INFORMATION processInfo;
+	ZeroMemory(&startupInfo, sizeof(startupInfo));
+	ZeroMemory(&processInfo, sizeof(processInfo));
+	startupInfo.cb = sizeof(startupInfo);
+	startupInfo.dwFlags = STARTF_USESTDHANDLES;
+	startupInfo.hStdInput = stdinRead;
+	startupInfo.hStdOutput = stdoutWrite;
+	startupInfo.hStdError = nullError;
+
+	std::wstring commandLine = L"\"" + nmh + L"\"";
+	std::vector<wchar_t> command(commandLine.begin(), commandLine.end());
+	command.push_back(L'\0');
+
+	BOOL created = CreateProcessW(NULL, &command[0], NULL, NULL, TRUE,
+		CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, NULL, NULL,
+		&startupInfo, &processInfo);
+	CloseHandle(stdinRead);
+	CloseHandle(stdoutWrite);
+	if(nullError != INVALID_HANDLE_VALUE) CloseHandle(nullError);
+	if(!created)
+	{
+		CloseHandle(stdoutRead);
+		return false;
+	}
+
+	bool exchanged = false;
+	unsigned long deadline = GetTickCount() + timeoutMs;
+	if(fgWriteFrame(stdinWrite, request))
+	{
+		exchanged = fgReadFrame(stdoutRead, deadline, response);
+	}
+
+	CloseHandle(stdinWrite);
+	if(!exchanged)
+	{
+		TerminateProcess(processInfo.hProcess, 1);
+	}
+	CloseHandle(stdoutRead);
+	WaitForSingleObject(processInfo.hProcess, 2000);
+	CloseHandle(processInfo.hThread);
+	CloseHandle(processInfo.hProcess);
+	return exchanged;
+}
+
+// POST a JSON body to a local HTTP endpoint (WinINet, direct, no proxy).
+static bool fgPostJson(int port, const std::string &token, const std::string &body,
+	DWORD timeoutMs, std::string *response, DWORD *statusCode)
+{
+	response->clear();
+	*statusCode = 0;
+
+	HINTERNET session = InternetOpenW(L"Grabby FlashGot",
+		INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
+	if(!session) return false;
+
+	DWORD timeout = timeoutMs;
+	InternetSetOption(session, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
+	InternetSetOption(session, INTERNET_OPTION_SEND_TIMEOUT, &timeout, sizeof(timeout));
+	InternetSetOption(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+	InternetSetOption(session, INTERNET_OPTION_DATA_SEND_TIMEOUT, &timeout, sizeof(timeout));
+	InternetSetOption(session, INTERNET_OPTION_DATA_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+
+	HINTERNET connection = InternetConnectW(session, L"127.0.0.1",
+		static_cast<INTERNET_PORT>(port), NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+	if(!connection)
+	{
+		InternetCloseHandle(session);
+		return false;
+	}
+
+	const wchar_t *acceptTypes[] = { L"application/json", NULL };
+	HINTERNET request = HttpOpenRequestW(connection, L"POST", L"/jsonrpc", NULL, NULL,
+		acceptTypes, INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE, 0);
+	if(!request)
+	{
+		InternetCloseHandle(connection);
+		InternetCloseHandle(session);
+		return false;
+	}
+
+	std::wstring headers = L"Content-Type: application/json; charset=utf-8\r\n"
+		L"Accept: application/json\r\n";
+	if(!token.empty())
+	{
+		headers += L"X-FluxDown-Token: " + utf8::widen(token) + L"\r\n";
+	}
+
+	BOOL sent = HttpSendRequestW(request, headers.c_str(),
+		static_cast<DWORD>(headers.size()),
+		const_cast<char *>(body.data()), static_cast<DWORD>(body.size()));
+
+	bool success = false;
+	if(sent)
+	{
+		DWORD code = 0;
+		DWORD codeSize = sizeof(code);
+		if(HttpQueryInfoW(request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER,
+			&code, &codeSize, NULL))
+		{
+			*statusCode = code;
+			char buffer[4096];
+			DWORD bytesRead = 0;
+			while(InternetReadFile(request, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0)
+			{
+				response->append(buffer, bytesRead);
+			}
+			success = true;
+		}
+	}
+
+	InternetCloseHandle(request);
+	InternetCloseHandle(connection);
+	InternetCloseHandle(session);
+	return success;
+}
+
+// Parse a JSON-RPC reply: true when it carries a result and no error.
+static bool fgParseRpcResponse(const std::string &response, std::string *error)
+{
+	try
+	{
+		Json parsed = Json::Parse(response.c_str());
+		if(!parsed.IsObject())
+		{
+			*error = "invalid JSON-RPC response";
+			return false;
+		}
+		if(parsed.Contains("error"))
+		{
+			std::string message = "request rejected";
+			if(parsed["error"].IsObject() && parsed["error"].Contains("message") &&
+				parsed["error"]["message"].IsString())
+			{
+				message = parsed["error"]["message"].AsString();
+			}
+			*error = message;
+			return false;
+		}
+		if(!parsed.Contains("result"))
+		{
+			*error = "missing result in JSON-RPC response";
+			return false;
+		}
+		return true;
+	}
+	catch(...)
+	{
+		*error = "invalid JSON-RPC response";
+		return false;
+	}
 }
 
 extern void fail(const char *msg, int code)
@@ -2143,19 +2373,8 @@ class DMSFluxDown :
 {
 private:
 
-	static const int DEFAULT_PORT = 17800;
-	static const DWORD READY_TIMEOUT_MS = 15000;
+	static const DWORD READY_TIMEOUT_MS = 20000;
 	static const DWORD READY_POLL_DELAY_MS = 250;
-
-	struct GatewaySettings
-	{
-		int port;
-		std::string token;
-		bool jsonrpcEnabled;
-		bool stateFound;
-
-		GatewaySettings() : port(17800), jsonrpcEnabled(true), stateFound(false) {}
-	};
 
 	static std::wstring trimPath(const std::wstring &path)
 	{
@@ -2336,85 +2555,6 @@ private:
 		throw "Can't find FluxDown installation";
 	}
 
-	static std::wstring stateFilePath(const std::wstring &installDir)
-	{
-		if(!installDir.empty() &&
-			GetFileAttributesW((installDir + L"\\portable").c_str()) != INVALID_FILE_ATTRIBUTES)
-		{
-			return installDir + L"\\portable_data\\agent\\agent-state.json";
-		}
-
-		std::wstring appData = environmentValue(L"APPDATA");
-		if(appData.empty()) return L"";
-		return appData + L"\\zerx\\FluxDown\\data\\agent\\agent-state.json";
-	}
-
-	static bool readFileW(const std::wstring &path, std::string *data)
-	{
-		HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
-			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-			NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-		if(file == INVALID_HANDLE_VALUE) return false;
-
-		data->clear();
-		char buffer[4096];
-		DWORD bytesRead = 0;
-		while(ReadFile(file, buffer, sizeof(buffer), &bytesRead, NULL) && bytesRead > 0)
-		{
-			data->append(buffer, bytesRead);
-		}
-		CloseHandle(file);
-
-		if(data->size() >= 3 &&
-			static_cast<unsigned char>((*data)[0]) == 0xef &&
-			static_cast<unsigned char>((*data)[1]) == 0xbb &&
-			static_cast<unsigned char>((*data)[2]) == 0xbf)
-		{
-			data->erase(0, 3);
-		}
-		return true;
-	}
-
-	static GatewaySettings loadGatewaySettings(const std::wstring &installDir)
-	{
-		GatewaySettings settings;
-
-		std::string text;
-		std::wstring path = stateFilePath(installDir);
-		if(!path.empty() && readFileW(path, &text))
-		{
-			try
-			{
-				Json root = Json::Parse(text.c_str());
-				if(root.IsObject())
-				{
-					if(root.Contains("gateway") && root["gateway"].IsObject())
-					{
-						const Json &gateway = root["gateway"];
-						if(gateway.Contains("port") && gateway["port"].IsNumber())
-						{
-							int port = gateway["port"].AsInt();
-							if(port > 0 && port < 65536) settings.port = port;
-						}
-						if(gateway.Contains("jsonrpcEnabled") && gateway["jsonrpcEnabled"].IsBool())
-						{
-							settings.jsonrpcEnabled = gateway["jsonrpcEnabled"].AsBool();
-						}
-					}
-					if(root.Contains("gatewayUserToken") && root["gatewayUserToken"].IsString())
-					{
-						settings.token = root["gatewayUserToken"].AsString();
-					}
-					settings.stateFound = true;
-				}
-			}
-			catch(...)
-			{
-			}
-		}
-		return settings;
-	}
-
 	static bool launchExecutable(const std::wstring &executable, const wchar_t *arguments,
 		int showCommand = SW_HIDE)
 	{
@@ -2437,13 +2577,6 @@ private:
 		return started != FALSE;
 	}
 
-	static void showMainWindow(const std::wstring &installDir)
-	{
-		std::wstring desktop = installDir + L"\\fluxdown-desktop.exe";
-		if(!fileExists(desktop)) return;
-		launchExecutable(desktop, NULL, SW_SHOWNORMAL);
-	}
-
 	static void throwFluxError(const std::string &detail)
 	{
 		if(detail == "Unauthorized")
@@ -2459,174 +2592,84 @@ private:
 		throw (const char *)g_fluxDownError;
 	}
 
-	static bool postJson(int port, const std::string &token, const std::string &body,
-		DWORD timeoutMs, std::string *response, DWORD *statusCode)
+	static bool fgNmhSuccess(const std::string &response, std::string *error)
 	{
-		response->clear();
-		*statusCode = 0;
-
-		HINTERNET session = InternetOpenW(L"Grabby FlashGot",
-			INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
-		if(!session) return false;
-
-		DWORD timeout = timeoutMs;
-		InternetSetOption(session, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
-		InternetSetOption(session, INTERNET_OPTION_SEND_TIMEOUT, &timeout, sizeof(timeout));
-		InternetSetOption(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
-		InternetSetOption(session, INTERNET_OPTION_DATA_SEND_TIMEOUT, &timeout, sizeof(timeout));
-		InternetSetOption(session, INTERNET_OPTION_DATA_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
-
-		HINTERNET connection = InternetConnectW(session, L"127.0.0.1",
-			static_cast<INTERNET_PORT>(port), NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
-		if(!connection)
+		size_t first = response.find('{');
+		size_t last = response.rfind('}');
+		if(first == std::string::npos || last == std::string::npos || last < first)
 		{
-			InternetCloseHandle(session);
+			*error = "invalid response from the FluxDown Native Messaging host";
 			return false;
 		}
-
-		const wchar_t *acceptTypes[] = { L"application/json", NULL };
-		HINTERNET request = HttpOpenRequestW(connection, L"POST", L"/jsonrpc", NULL, NULL,
-			acceptTypes, INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE, 0);
-		if(!request)
-		{
-			InternetCloseHandle(connection);
-			InternetCloseHandle(session);
-			return false;
-		}
-
-		std::wstring headers = L"Content-Type: application/json; charset=utf-8\r\n"
-			L"Accept: application/json\r\n";
-		if(!token.empty())
-		{
-			headers += L"X-FluxDown-Token: " + utf8::widen(token) + L"\r\n";
-		}
-
-		BOOL sent = HttpSendRequestW(request, headers.c_str(),
-			static_cast<DWORD>(headers.size()),
-			const_cast<char *>(body.data()), static_cast<DWORD>(body.size()));
-
-		bool success = false;
-		if(sent)
-		{
-			DWORD code = 0;
-			DWORD codeSize = sizeof(code);
-			if(HttpQueryInfoW(request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER,
-				&code, &codeSize, NULL))
-			{
-				*statusCode = code;
-				char buffer[4096];
-				DWORD bytesRead = 0;
-				while(InternetReadFile(request, buffer, sizeof(buffer), &bytesRead) && bytesRead > 0)
-				{
-					response->append(buffer, bytesRead);
-				}
-				success = true;
-			}
-		}
-
-		InternetCloseHandle(request);
-		InternetCloseHandle(connection);
-		InternetCloseHandle(session);
-		return success;
-	}
-
-	static bool parseRpcResponse(const std::string &response, std::string *error)
-	{
 		try
 		{
-			Json parsed = Json::Parse(response.c_str());
-			if(!parsed.IsObject())
+			Json parsed = Json::Parse(response.substr(first, last - first + 1).c_str());
+			if(parsed.IsObject() && parsed.Contains("success") &&
+				parsed["success"].IsBool())
 			{
-				*error = "invalid JSON-RPC response";
-				return false;
-			}
-			if(parsed.Contains("error"))
-			{
-				std::string message = "request rejected";
-				if(parsed["error"].IsObject() && parsed["error"].Contains("message") &&
-					parsed["error"]["message"].IsString())
+				if(parsed["success"].AsBool()) return true;
+				std::string message = "request failed";
+				if(parsed.Contains("message") && parsed["message"].IsString())
 				{
-					message = parsed["error"]["message"].AsString();
+					message = parsed["message"].AsString();
 				}
 				*error = message;
 				return false;
 			}
-			if(!parsed.Contains("result"))
-			{
-				*error = "missing result in JSON-RPC response";
-				return false;
-			}
-			return true;
 		}
 		catch(...)
 		{
-			*error = "invalid JSON-RPC response";
-			return false;
 		}
+		*error = "invalid response from the FluxDown Native Messaging host";
+		return false;
 	}
 
-	static int probeGateway(int port, const std::string &token, DWORD timeoutMs,
-		std::string *error)
+	static Json createNmhItem(const JobInfo *jobInfo, const LinkInfo &link)
 	{
-		const std::string body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"aria2.getVersion\",\"params\":[]}";
-		std::string response;
-		DWORD statusCode = 0;
-		if(!postJson(port, token, body, timeoutMs, &response, &statusCode))
+		std::string referer = effectiveReferer(jobInfo);
+		std::string userAgent = utf8::narrow(jobInfo->useragent);
+		std::string cookies = utf8::narrow(link.cookies);
+		if(cookies.empty()) cookies = utf8::narrow(jobInfo->dlpageCookies);
+		std::string filename = effectiveFileName(link);
+		std::string directory = utf8::narrow(jobInfo->directory);
+
+		Json item = Json::Parse("{}");
+		item.AddProperty("url", Json(utf8::narrow(link.url)));
+		if(!filename.empty()) item.AddProperty("filename", Json(filename));
+		if(!directory.empty()) item.AddProperty("saveDir", Json(directory));
+		if(!referer.empty()) item.AddProperty("referrer", Json(referer));
+		if(!cookies.empty()) item.AddProperty("cookies", Json(cookies));
+		if(!userAgent.empty())
 		{
-			return 1;
+			Json headers = Json::Parse("{}");
+			headers.AddProperty("User-Agent", Json(userAgent));
+			item.AddProperty("headers", headers);
 		}
-		if(statusCode == 404)
-		{
-			*error = "aria2-compatible API is disabled (enable it in FluxDown Settings > API Service)";
-			return 2;
-		}
-		if(statusCode != 200)
-		{
-			sprintf_s(g_fluxDownError, sizeof(g_fluxDownError),
-				"local API returned HTTP %lu", static_cast<unsigned long>(statusCode));
-			*error = g_fluxDownError;
-			return 2;
-		}
-		std::string rpcError;
-		if(parseRpcResponse(response, &rpcError)) return 0;
-		*error = rpcError;
-		return 2;
+		return item;
 	}
 
-	static int ensureGatewayReady(const std::wstring &installDir, const GatewaySettings &settings)
+	static std::string createNmhRequest(const JobInfo *jobInfo)
 	{
-		std::string error;
-		int probe = probeGateway(settings.port, settings.token, 1500, &error);
-		if(probe == 0) return settings.port;
-		if(probe == 2) throwFluxError(error);
-
-		if(settings.stateFound && !settings.jsonrpcEnabled)
+		Json request = Json::Parse("{}");
+		request.AddProperty("msg_id", Json(1));
+		if(jobInfo->dlcount == 1)
 		{
-			throwFluxError("aria2-compatible API is disabled (enable it in FluxDown Settings > API Service)");
+			request.AddProperty("action", Json("download"));
+			request.AddProperty("payload", createNmhItem(jobInfo, jobInfo->links[0]));
 		}
-
-		std::wstring agent = installDir + L"\\fluxdown-agent.exe";
-		std::wstring desktop = installDir + L"\\fluxdown-desktop.exe";
-		bool launched = false;
-		if(fileExists(agent))
+		else
 		{
-			launched = launchExecutable(agent, L"--autostart", SW_HIDE);
+			Json items = Json::Parse("[]");
+			for(int i = 0; i < jobInfo->dlcount; i++)
+			{
+				items.Push(createNmhItem(jobInfo, jobInfo->links[i]));
+			}
+			Json payload = Json::Parse("{}");
+			payload.AddProperty("items", items);
+			request.AddProperty("action", Json("batch_download"));
+			request.AddProperty("payload", payload);
 		}
-		else if(fileExists(desktop))
-		{
-			launched = launchExecutable(desktop, L"--minimized", SW_HIDE);
-		}
-		if(!launched) throw "Can't start FluxDown";
-
-		DWORD startTick = GetTickCount();
-		while(GetTickCount() - startTick < READY_TIMEOUT_MS)
-		{
-			Sleep(READY_POLL_DELAY_MS);
-			probe = probeGateway(settings.port, settings.token, 1500, &error);
-			if(probe == 0) return settings.port;
-			if(probe == 2) throwFluxError(error);
-		}
-		throw "FluxDown local API did not become ready";
+		return request.ToStringOrderedTrimmed();
 	}
 
 	static std::string effectiveReferer(const JobInfo *jobInfo)
@@ -2706,44 +2749,56 @@ public:
 		if(jobInfo->dlcount < 1) return;
 
 		std::wstring installDir = findInstallDir();
-		GatewaySettings settings = loadGatewaySettings(installDir);
-		int port = ensureGatewayReady(installDir, settings);
-
-		// Open the main window while the links are being submitted so it is
-		// already visible (and refreshing) by the time the tasks appear.
-		try
+		std::wstring nmh = installDir + L"\\fluxdown-nmh.exe";
+		std::wstring agent = installDir + L"\\fluxdown-agent.exe";
+		if(!fileExists(nmh))
 		{
-			showMainWindow(installDir);
-		}
-		catch(...)
-		{
+			throw "Can't find the FluxDown Native Messaging host (fluxdown-nmh.exe)";
 		}
 
-		for(int i = 0; i < jobInfo->dlcount; i++)
+		// Pre-launch the app through the shell so it runs at Explorer's
+		// integrity level; if the NMH spawned it itself it would inherit our
+		// (lower) level and UIPI would hide its tray icon. Readiness is probed
+		// with a no-launch NMH ping: the NMH discovers the app's IPC endpoint
+		// on its own and answers once the app is up.
+		bool launched = false;
+		DWORD startTick = GetTickCount();
+		for(;;)
 		{
-			Json request = createAddUriRequest(i + 1, jobInfo, jobInfo->links[i]);
 			std::string response;
-			DWORD statusCode = 0;
-			if(!postJson(port, settings.token, request.ToStringOrderedTrimmed(),
-				8000, &response, &statusCode))
+			std::string pingError;
+			if(fgNmhExchange(nmh, "{\"action\":\"ping\",\"msg_id\":1}", 8000, &response) &&
+				fgNmhSuccess(response, &pingError))
 			{
-				throw "FluxDown is not reachable on the local API port";
+				break;
 			}
-			if(statusCode != 200)
+			if(!launched && fileExists(agent))
 			{
-				sprintf_s(g_fluxDownError, sizeof(g_fluxDownError),
-					"FluxDown rejected the download request (HTTP %lu)",
-					static_cast<unsigned long>(statusCode));
-				throw (const char *)g_fluxDownError;
+				launched = true;
+				if(!launchExecutable(agent, L"--autostart", SW_HIDE))
+				{
+					throw "Can't start FluxDown";
+				}
 			}
-			std::string rpcError;
-			if(!parseRpcResponse(response, &rpcError))
+			if(GetTickCount() - startTick >= READY_TIMEOUT_MS)
 			{
-				if(rpcError == "Unauthorized") throwFluxError(rpcError);
-				sprintf_s(g_fluxDownError, sizeof(g_fluxDownError),
-					"FluxDown rejected download link %d: %s", i + 1, rpcError.c_str());
-				throw (const char *)g_fluxDownError;
+				throw "FluxDown did not become ready";
 			}
+			Sleep(READY_POLL_DELAY_MS);
+		}
+
+		// Hand the links over through Native Messaging: the app opens its
+		// quick download dialog (unless 免打扰下载 is enabled) instead of
+		// starting the download right away.
+		std::string response;
+		if(!fgNmhExchange(nmh, createNmhRequest(jobInfo), 60000, &response))
+		{
+			throw "FluxDown did not answer the download request";
+		}
+		std::string error;
+		if(!fgNmhSuccess(response, &error))
+		{
+			throwFluxError(error);
 		}
 	}
 };
@@ -2911,49 +2966,6 @@ private:
 		throw "Can't find Ghost Downloader installation";
 	}
 
-	static std::wstring singleLine(const std::wstring &value)
-	{
-		std::wstring result;
-		result.reserve(value.size());
-		for(size_t i = 0; i < value.size(); i++)
-		{
-			if(value[i] != L'\r' && value[i] != L'\n') result.push_back(value[i]);
-		}
-		return result;
-	}
-
-	static std::wstring quoteArgument(const std::wstring &argument)
-	{
-		if(argument.empty()) return L"\"\"";
-		if(argument.find_first_of(L" \t\n\v\"") == std::wstring::npos) return argument;
-
-		std::wstring result = L"\"";
-		size_t backslashes = 0;
-		for(size_t i = 0; i < argument.size(); i++)
-		{
-			wchar_t ch = argument[i];
-			if(ch == L'\\')
-			{
-				backslashes++;
-			}
-			else if(ch == L'"')
-			{
-				result.append(backslashes * 2 + 1, L'\\');
-				result.push_back(L'"');
-				backslashes = 0;
-			}
-			else
-			{
-				result.append(backslashes, L'\\');
-				backslashes = 0;
-				result.push_back(ch);
-			}
-		}
-		result.append(backslashes * 2, L'\\');
-		result.push_back(L'"');
-		return result;
-	}
-
 	static std::string effectiveReferer(const JobInfo *jobInfo)
 	{
 		std::string referer = utf8::narrow(jobInfo->referer);
@@ -2974,94 +2986,141 @@ private:
 		return filename;
 	}
 
-	static std::wstring buildAddArguments(const JobInfo *jobInfo, const LinkInfo &link)
+	// Settings from GhostDownloader's UserConfig.json (flat by section): the
+	// draft dialog on received downloads is governed by
+	// Browser.EnableRaiseWindowWhenReceiveMsg, and submissions go through the
+	// aria2 RPC compatibility endpoint (Aria2Rpc.Enabled / Port / Token).
+	static bool jsonValueIsTrue(const Json &value)
+	{
+		if(value.IsBool()) return value.AsBool();
+		if(value.IsString())
+		{
+			std::string text = value.AsString();
+			for(size_t i = 0; i < text.size(); i++)
+			{
+				text[i] = (char)tolower((unsigned char)text[i]);
+			}
+			return text == "true" || text == "1" || text == "yes" || text == "on";
+		}
+		return false;
+	}
+
+	struct GhostConfig
+	{
+		bool aria2Enabled;
+		int port;
+		std::string token;
+		bool raiseWindow;
+		bool found;
+
+		GhostConfig() : aria2Enabled(false), port(16800), token(""),
+			raiseWindow(true), found(false) {}
+	};
+
+	static GhostConfig loadGhostConfig(const std::wstring &appExecutable)
+	{
+		GhostConfig config;
+
+		std::wstring appData = environmentValue(L"APPDATA");
+		std::wstring localAppData = environmentValue(L"LOCALAPPDATA");
+		std::wstring candidates[] = {
+			directoryOf(appExecutable) + L"\\GhostDownloader\\UserConfig.json",
+			appData.empty() ? L"" : appData + L"\\GhostDownloader\\UserConfig.json",
+			localAppData.empty() ? L"" : localAppData + L"\\GhostDownloader\\UserConfig.json"
+		};
+
+		for(size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++)
+		{
+			if(candidates[i].empty() || !fileExists(candidates[i])) continue;
+
+			HANDLE file = CreateFileW(candidates[i].c_str(), GENERIC_READ,
+				FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+				FILE_ATTRIBUTE_NORMAL, NULL);
+			if(file == INVALID_HANDLE_VALUE) continue;
+
+			std::string text;
+			char buffer[4096];
+			DWORD bytesRead = 0;
+			while(ReadFile(file, buffer, sizeof(buffer), &bytesRead, NULL) && bytesRead > 0)
+			{
+				text.append(buffer, bytesRead);
+			}
+			CloseHandle(file);
+
+			try
+			{
+				Json root = Json::Parse(text.c_str());
+				if(!root.IsObject()) continue;
+
+				if(root.Contains("Aria2Rpc") && root["Aria2Rpc"].IsObject())
+				{
+					const Json &aria2 = root["Aria2Rpc"];
+					if(aria2.Contains("Enabled"))
+					{
+						config.aria2Enabled = jsonValueIsTrue(aria2["Enabled"]);
+					}
+					if(aria2.Contains("Port") && aria2["Port"].IsNumber())
+					{
+						int port = aria2["Port"].AsInt();
+						if(port > 0 && port < 65536) config.port = port;
+					}
+					if(aria2.Contains("Token") && aria2["Token"].IsString())
+					{
+						config.token = aria2["Token"].AsString();
+					}
+				}
+				if(root.Contains("Browser") && root["Browser"].IsObject() &&
+					root["Browser"].Contains("EnableRaiseWindowWhenReceiveMsg"))
+				{
+					config.raiseWindow = jsonValueIsTrue(
+						root["Browser"]["EnableRaiseWindowWhenReceiveMsg"]);
+				}
+				config.found = true;
+				break;
+			}
+			catch(...)
+			{
+			}
+		}
+		return config;
+	}
+
+	static Json createAddUriRequest(const JobInfo *jobInfo, const LinkInfo &link,
+		const std::string &token)
 	{
 		std::string referer = effectiveReferer(jobInfo);
+		std::string userAgent = utf8::narrow(jobInfo->useragent);
 		std::string cookies = utf8::narrow(link.cookies);
 		if(cookies.empty()) cookies = utf8::narrow(jobInfo->dlpageCookies);
-		std::string userAgent = utf8::narrow(jobInfo->useragent);
 		std::string filename = effectiveFileName(link);
 		std::string directory = utf8::narrow(jobInfo->directory);
 
-		std::wstring arguments = L"add " + quoteArgument(utf8::widen(utf8::narrow(link.url)));
-		if(!filename.empty())
-		{
-			arguments += L" --name " + quoteArgument(singleLine(utf8::widen(filename)));
-		}
-		if(!directory.empty())
-		{
-			arguments += L" --folder " + quoteArgument(singleLine(utf8::widen(directory)));
-		}
-		if(!referer.empty())
-		{
-			arguments += L" -H " + quoteArgument(singleLine(utf8::widen("Referer: " + referer)));
-		}
+		Json options = Json::Parse("{}");
+		if(!filename.empty()) options.AddProperty("out", Json(filename));
+		if(!directory.empty()) options.AddProperty("dir", Json(directory));
+		if(!referer.empty()) options.AddProperty("referer", Json(referer));
+		if(!userAgent.empty()) options.AddProperty("user-agent", Json(userAgent));
 		if(!cookies.empty())
 		{
-			arguments += L" -H " + quoteArgument(singleLine(utf8::widen("Cookie: " + cookies)));
-		}
-		if(!userAgent.empty())
-		{
-			arguments += L" -H " + quoteArgument(singleLine(utf8::widen("User-Agent: " + userAgent)));
-		}
-		return arguments;
-	}
-
-	static bool parseAddResponse(const std::string &output, DWORD exitCode, std::string *error)
-	{
-		size_t first = output.find('{');
-		size_t last = output.rfind('}');
-		if(first == std::string::npos || last == std::string::npos || last < first)
-		{
-			*error = "missing response from ghd";
-			return false;
+			Json headers = Json::Parse("[]");
+			headers.Push(Json("Cookie: " + cookies));
+			options.AddProperty("header", headers);
 		}
 
-		try
-		{
-			Json parsed = Json::Parse(output.substr(first, last - first + 1).c_str());
-			if(!parsed.IsObject())
-			{
-				*error = "unexpected ghd response";
-				return false;
-			}
-			if(parsed.Contains("error"))
-			{
-				std::string message = "request failed";
-				if(parsed["error"].IsObject() && parsed["error"].Contains("message") &&
-					parsed["error"]["message"].IsString())
-				{
-					message = parsed["error"]["message"].AsString();
-				}
-				*error = message;
-				return false;
-			}
-			if(parsed.Contains("result") && parsed["result"].IsArray() &&
-				parsed["result"].Size() > 0 && parsed["result"][0].IsObject() &&
-				parsed["result"][0].Contains("error"))
-			{
-				std::string message = "request failed";
-				const Json &itemError = parsed["result"][0]["error"];
-				if(itemError.IsObject() && itemError.Contains("message") &&
-					itemError["message"].IsString())
-				{
-					message = itemError["message"].AsString();
-				}
-				*error = message;
-				return false;
-			}
-			if(exitCode == 0 && parsed.Contains("result"))
-			{
-				return true;
-			}
-			*error = "ghd returned an unexpected result";
-			return false;
-		}
-		catch(...)
-		{
-			*error = "invalid ghd response";
-			return false;
-		}
+		Json uris = Json::Parse("[]");
+		uris.Push(Json(utf8::narrow(link.url)));
+
+		Json params = Json::Parse("[]");
+		if(!token.empty()) params.Push(Json("token:" + token));
+		params.Push(uris);
+		params.Push(options);
+
+		Json request = Json::Parse("{}");
+		request.AddProperty("jsonrpc", Json("2.0"));
+		request.AddProperty("id", Json(1));
+		request.AddProperty("method", Json("aria2.addUri"));
+		request.AddProperty("params", params);
+		return request;
 	}
 
 	static bool launchExecutable(const std::wstring &executable, const wchar_t *arguments,
@@ -3107,59 +3166,76 @@ public:
 		if(jobInfo->dlcount < 1) return;
 
 		std::wstring executable = findExecutable();
-		std::wstring cli = directoryOf(executable) + L"\\bin\\ghd.exe";
-		if(!fileExists(cli)) throw "Can't find Ghost Downloader CLI (bin\\ghd.exe)";
-
-		if(fgNeedsShellLaunch() && !fgProcessRunning(
-			executable.substr(executable.find_last_of(L"\\/") + 1).c_str()))
+		GhostConfig config = loadGhostConfig(executable);
+		if(config.found && !config.aria2Enabled)
 		{
-			// ghd.exe spawned from here would inherit our lower integrity level and
-			// start Ghost Downloader at that level, where UIPI hides its tray icon.
-			// Start the background instance through the shell first so it runs at
-			// Explorer's level; ghd then only submits the link to that instance.
-			// --silence keeps the window hidden; use a normal show state anyway so
-			// the process startup info does not suppress the later ShowWindow call
-			// that opens the main window from the activation request.
-			if(!launchExecutable(executable, L"--silence", SW_SHOWNORMAL))
+			throw "Ghost Downloader's aria2 RPC compatibility is disabled "
+				"(enable it in Ghost Downloader's settings; dialog mode submits "
+				"through that endpoint so its task window can open)";
+		}
+		if(config.found && !config.raiseWindow)
+		{
+			throw "Ghost Downloader is set to receive downloads silently "
+				"(enable its task window option for dialog mode)";
+		}
+
+		const std::wstring imageName =
+			executable.substr(executable.find_last_of(L"\\/") + 1);
+		if(!fgProcessRunning(imageName.c_str()))
+		{
+			// Start through the shell so the app runs at Explorer's integrity
+			// level and keeps its tray icon; the launch also opens the window,
+			// which the incoming draft dialog attaches to.
+			if(!launchExecutable(executable, NULL, SW_SHOWNORMAL))
 			{
 				throw "Can't start Ghost Downloader";
 			}
-			DWORD startTick = GetTickCount();
-			while(!fgPipeExists(L"GhostDownloader-") && GetTickCount() - startTick < 20000)
+		}
+
+		// Wait until the aria2 RPC endpoint answers (any HTTP status means the
+		// port is alive; the service answers 400 to a bare getVersion).
+		const std::string versionBody =
+			"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"aria2.getVersion\",\"params\":[]}";
+		DWORD startTick = GetTickCount();
+		for(;;)
+		{
+			std::string response;
+			DWORD statusCode = 0;
+			if(fgPostJson(config.port, std::string(), versionBody, 1500, &response, &statusCode))
 			{
-				Sleep(150);
+				break;
 			}
-			if(!fgPipeExists(L"GhostDownloader-"))
+			if(GetTickCount() - startTick >= 20000)
 			{
-				throw "Ghost Downloader did not start in the background";
+				throw "Ghost Downloader did not become ready";
 			}
+			Sleep(250);
 		}
 
 		for(int i = 0; i < jobInfo->dlcount; i++)
 		{
-			std::wstring arguments = buildAddArguments(jobInfo, jobInfo->links[i]);
-			std::string output;
-			DWORD exitCode = 0;
-			bool timedOut = false;
-			bool finished = fgRunAndCapture(cli, arguments, 35000, &output, &exitCode, &timedOut);
-			if(timedOut) throw "Ghost Downloader CLI timed out";
-			if(!finished) throw "Ghost Downloader CLI did not respond";
-
-			std::string error;
-			if(!parseAddResponse(output, exitCode, &error))
+			Json request = createAddUriRequest(jobInfo, jobInfo->links[i], config.token);
+			std::string response;
+			DWORD statusCode = 0;
+			if(!fgPostJson(config.port, std::string(), request.ToStringOrderedTrimmed(),
+				20000, &response, &statusCode))
+			{
+				throw "Ghost Downloader's aria2 RPC port is not reachable";
+			}
+			if(statusCode != 200)
 			{
 				sprintf_s(g_ghostDownloaderError, sizeof(g_ghostDownloaderError),
-					"Ghost Downloader rejected download link %d: %s", i + 1, error.c_str());
+					"Ghost Downloader rejected the download request (HTTP %lu)",
+					static_cast<unsigned long>(statusCode));
 				throw (const char *)g_ghostDownloaderError;
 			}
-		}
-
-		try
-		{
-			launchExecutable(findExecutable(), NULL, SW_SHOWNORMAL);
-		}
-		catch(...)
-		{
+			std::string rpcError;
+			if(!fgParseRpcResponse(response, &rpcError))
+			{
+				sprintf_s(g_ghostDownloaderError, sizeof(g_ghostDownloaderError),
+					"Ghost Downloader rejected download link %d: %s", i + 1, rpcError.c_str());
+				throw (const char *)g_ghostDownloaderError;
+			}
 		}
 	}
 };
@@ -3388,7 +3464,8 @@ private:
 		{
 			arguments += L" -c " + quoteArgument(singleLine(utf8::widen(cookies)));
 		}
-		arguments += L" -s";
+		// No -s flag: the app shows its Download File Info dialog with the
+		// submitted values pre-filled, and the download starts on confirmation.
 		return arguments;
 	}
 
@@ -3551,9 +3628,9 @@ public:
 			std::string output;
 			DWORD exitCode = 0;
 			bool timedOut = false;
-			bool finished = fgRunAndCapture(cli, arguments, 30000,
+			bool finished = fgRunAndCapture(cli, arguments, 600000,
 				&output, &exitCode, &timedOut);
-			if(timedOut) throw "Mister Download Manager CLI timed out";
+			if(timedOut) throw "Mister Download Manager did not confirm the download in time";
 			if(!finished) throw "Mister Download Manager CLI did not respond";
 
 			std::string error;
