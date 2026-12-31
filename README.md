@@ -109,6 +109,8 @@ Ghost Downloader 4.7.3 (**ghd CLI, auto-start**)
 
 GigaGet 1.0.0.23
 
+Mister Download Manager 0.6.1 (**automation API, auto-start**)
+
 Internet Download Accelerator 6.19
 
 Internet Download Manager
@@ -169,6 +171,10 @@ The gateway port and optional access token are read from FluxDown's `agent-state
 ### Ghost Downloader integration
 
 Ghost Downloader is detected from the `Ghost Downloader` entry in `FlashGot.ini`, then from its `ghostdownloader://` protocol handler registration (`Software\Classes\ghostdownloader\shell\open\command`). FlashGot invokes the bundled CLI `bin\ghd.exe add <url>` once per link, passing the selected filename with `--name` and the referrer, cookies, and User-Agent as `-H` headers. When Ghost Downloader is not running, `ghd` starts it silently and waits for its single-instance channel; after all links are accepted, FlashGot launches `Ghost-Downloader-3.exe` without arguments so the main window is shown. The CLI accepts URLs only, so jobs containing POST download data fail with an explicit error.
+
+### Mister Download Manager integration
+
+Mister Download Manager is detected from the `Mister Download Manager` entry in `FlashGot.ini`, then from its uninstall registration (an `InstallLocation` or `DisplayIcon` containing `misterdownloadmanager`). Portable copies write nothing to the registry, so they need the `FlashGot.ini` entry. FlashGot invokes the bundled CLI `misterdownloadmanager-cli.exe add <url>` once per link with `--json`, passing the folder (`-o`), the selected filename (`-f`), the referrer (`-r`), the User-Agent (`--user-agent`), and the cookies (`-c`), and adds `-s` so the app's Download File Info dialog does not interrupt automation. If the app is not running, FlashGot starts `misterdownloadmanager.exe` and waits for it; if the automation API is off (its default), FlashGot turns it on with `misterdownloadmanager-cli.exe api on` — the setting persists. When the app was already running, FlashGot launches it again afterwards so the main window is shown. The CLI accepts GET, FTP and magnet URLs, so jobs containing POST download data fail with an explicit error.
 
 ### Launcher integrity level
 

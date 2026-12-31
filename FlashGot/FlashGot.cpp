@@ -432,6 +432,113 @@ static bool fgPipeExists(const wchar_t *prefix)
 }
 
 
+// Run a command line, capture its combined stdout/stderr, and wait (up to
+// timeoutMs) for it to exit. Shared by the CLI-based download manager adapters.
+static bool fgRunAndCapture(const std::wstring &executable, const std::wstring &arguments,
+	DWORD timeoutMs, std::string *output, DWORD *exitCode, bool *timedOut)
+{
+	output->clear();
+	*exitCode = static_cast<DWORD>(-1);
+	*timedOut = false;
+
+	SECURITY_ATTRIBUTES security;
+	ZeroMemory(&security, sizeof(security));
+	security.nLength = sizeof(security);
+	security.bInheritHandle = TRUE;
+
+	HANDLE outputRead = INVALID_HANDLE_VALUE;
+	HANDLE outputWrite = INVALID_HANDLE_VALUE;
+	if(!CreatePipe(&outputRead, &outputWrite, &security, 0)) return false;
+	if(!SetHandleInformation(outputRead, HANDLE_FLAG_INHERIT, 0))
+	{
+		CloseHandle(outputRead);
+		CloseHandle(outputWrite);
+		return false;
+	}
+
+	HANDLE nullInput = CreateFileW(L"NUL", GENERIC_READ,
+		FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, NULL);
+	if(nullInput == INVALID_HANDLE_VALUE)
+	{
+		CloseHandle(outputRead);
+		CloseHandle(outputWrite);
+		return false;
+	}
+
+	STARTUPINFOW startupInfo;
+	PROCESS_INFORMATION processInfo;
+	ZeroMemory(&startupInfo, sizeof(startupInfo));
+	ZeroMemory(&processInfo, sizeof(processInfo));
+	startupInfo.cb = sizeof(startupInfo);
+	startupInfo.dwFlags = STARTF_USESTDHANDLES;
+	startupInfo.hStdInput = nullInput;
+	startupInfo.hStdOutput = outputWrite;
+	startupInfo.hStdError = outputWrite;
+
+	std::wstring commandLine = L"\"" + executable + L"\" " + arguments;
+	std::vector<wchar_t> command(commandLine.begin(), commandLine.end());
+	command.push_back(L'\0');
+
+	BOOL created = CreateProcessW(NULL, &command[0], NULL, NULL, TRUE,
+		CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, NULL, NULL,
+		&startupInfo, &processInfo);
+	CloseHandle(nullInput);
+	CloseHandle(outputWrite);
+	if(!created)
+	{
+		CloseHandle(outputRead);
+		return false;
+	}
+
+	DWORD startTick = GetTickCount();
+	bool finished = false;
+	char buffer[2048];
+	for(;;)
+	{
+		DWORD available = 0;
+		while(PeekNamedPipe(outputRead, NULL, 0, NULL, &available, NULL) && available > 0)
+		{
+			DWORD bytesRead = 0;
+			DWORD requested = min<DWORD>(available, sizeof(buffer));
+			if(!ReadFile(outputRead, buffer, requested, &bytesRead, NULL) || bytesRead == 0)
+			{
+				break;
+			}
+			output->append(buffer, bytesRead);
+		}
+
+		if(WaitForSingleObject(processInfo.hProcess, 0) == WAIT_OBJECT_0)
+		{
+			finished = true;
+			for(;;)
+			{
+				DWORD available = 0;
+				if(!PeekNamedPipe(outputRead, NULL, 0, NULL, &available, NULL) || available == 0) break;
+				DWORD bytesRead = 0;
+				DWORD requested = min<DWORD>(available, sizeof(buffer));
+				if(!ReadFile(outputRead, buffer, requested, &bytesRead, NULL) || bytesRead == 0) break;
+				output->append(buffer, bytesRead);
+			}
+			break;
+		}
+		if(GetTickCount() - startTick >= timeoutMs)
+		{
+			TerminateProcess(processInfo.hProcess, 1);
+			WaitForSingleObject(processInfo.hProcess, 1000);
+			*timedOut = true;
+			break;
+		}
+		Sleep(25);
+	}
+
+	DWORD code = 0;
+	if(GetExitCodeProcess(processInfo.hProcess, &code)) *exitCode = code;
+	CloseHandle(outputRead);
+	CloseHandle(processInfo.hThread);
+	CloseHandle(processInfo.hProcess);
+	return finished;
+}
+
 extern void fail(const char *msg, int code)
 {
 	fprintf(stderr, "%s\n", msg ? msg : "");
@@ -2900,111 +3007,6 @@ private:
 		return arguments;
 	}
 
-	static bool runAndCapture(const std::wstring &executable, const std::wstring &arguments,
-		DWORD timeoutMs, std::string *output, DWORD *exitCode, bool *timedOut)
-	{
-		output->clear();
-		*exitCode = static_cast<DWORD>(-1);
-		*timedOut = false;
-
-		SECURITY_ATTRIBUTES security;
-		ZeroMemory(&security, sizeof(security));
-		security.nLength = sizeof(security);
-		security.bInheritHandle = TRUE;
-
-		HANDLE outputRead = INVALID_HANDLE_VALUE;
-		HANDLE outputWrite = INVALID_HANDLE_VALUE;
-		if(!CreatePipe(&outputRead, &outputWrite, &security, 0)) return false;
-		if(!SetHandleInformation(outputRead, HANDLE_FLAG_INHERIT, 0))
-		{
-			CloseHandle(outputRead);
-			CloseHandle(outputWrite);
-			return false;
-		}
-
-		HANDLE nullInput = CreateFileW(L"NUL", GENERIC_READ,
-			FILE_SHARE_READ | FILE_SHARE_WRITE, &security, OPEN_EXISTING, 0, NULL);
-		if(nullInput == INVALID_HANDLE_VALUE)
-		{
-			CloseHandle(outputRead);
-			CloseHandle(outputWrite);
-			return false;
-		}
-
-		STARTUPINFOW startupInfo;
-		PROCESS_INFORMATION processInfo;
-		ZeroMemory(&startupInfo, sizeof(startupInfo));
-		ZeroMemory(&processInfo, sizeof(processInfo));
-		startupInfo.cb = sizeof(startupInfo);
-		startupInfo.dwFlags = STARTF_USESTDHANDLES;
-		startupInfo.hStdInput = nullInput;
-		startupInfo.hStdOutput = outputWrite;
-		startupInfo.hStdError = outputWrite;
-
-		std::wstring commandLine = L"\"" + executable + L"\" " + arguments;
-		std::vector<wchar_t> command(commandLine.begin(), commandLine.end());
-		command.push_back(L'\0');
-
-		BOOL created = CreateProcessW(NULL, &command[0], NULL, NULL, TRUE,
-			CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, NULL, NULL,
-			&startupInfo, &processInfo);
-		CloseHandle(nullInput);
-		CloseHandle(outputWrite);
-		if(!created)
-		{
-			CloseHandle(outputRead);
-			return false;
-		}
-
-		DWORD startTick = GetTickCount();
-		bool finished = false;
-		char buffer[2048];
-		for(;;)
-		{
-			DWORD available = 0;
-			while(PeekNamedPipe(outputRead, NULL, 0, NULL, &available, NULL) && available > 0)
-			{
-				DWORD bytesRead = 0;
-				DWORD requested = min<DWORD>(available, sizeof(buffer));
-				if(!ReadFile(outputRead, buffer, requested, &bytesRead, NULL) || bytesRead == 0)
-				{
-					break;
-				}
-				output->append(buffer, bytesRead);
-			}
-
-			if(WaitForSingleObject(processInfo.hProcess, 0) == WAIT_OBJECT_0)
-			{
-				finished = true;
-				for(;;)
-				{
-					DWORD available = 0;
-					if(!PeekNamedPipe(outputRead, NULL, 0, NULL, &available, NULL) || available == 0) break;
-					DWORD bytesRead = 0;
-					DWORD requested = min<DWORD>(available, sizeof(buffer));
-					if(!ReadFile(outputRead, buffer, requested, &bytesRead, NULL) || bytesRead == 0) break;
-					output->append(buffer, bytesRead);
-				}
-				break;
-			}
-			if(GetTickCount() - startTick >= timeoutMs)
-			{
-				TerminateProcess(processInfo.hProcess, 1);
-				WaitForSingleObject(processInfo.hProcess, 1000);
-				*timedOut = true;
-				break;
-			}
-			Sleep(25);
-		}
-
-		DWORD code = 0;
-		if(GetExitCodeProcess(processInfo.hProcess, &code)) *exitCode = code;
-		CloseHandle(outputRead);
-		CloseHandle(processInfo.hThread);
-		CloseHandle(processInfo.hProcess);
-		return finished;
-	}
-
 	static bool parseAddResponse(const std::string &output, DWORD exitCode, std::string *error)
 	{
 		size_t first = output.find('{');
@@ -3139,7 +3141,7 @@ public:
 			std::string output;
 			DWORD exitCode = 0;
 			bool timedOut = false;
-			bool finished = runAndCapture(cli, arguments, 35000, &output, &exitCode, &timedOut);
+			bool finished = fgRunAndCapture(cli, arguments, 35000, &output, &exitCode, &timedOut);
 			if(timedOut) throw "Ghost Downloader CLI timed out";
 			if(!finished) throw "Ghost Downloader CLI did not respond";
 
@@ -3158,6 +3160,424 @@ public:
 		}
 		catch(...)
 		{
+		}
+	}
+};
+
+
+static char g_mdmError[1024];
+
+class DMSMisterDownloadManager :
+	public DMSupport
+{
+private:
+
+	static bool fileExists(const std::wstring &path)
+	{
+		DWORD attributes = GetFileAttributesW(path.c_str());
+		return attributes != INVALID_FILE_ATTRIBUTES &&
+			!(attributes & FILE_ATTRIBUTE_DIRECTORY);
+	}
+
+	static std::wstring directoryOf(const std::wstring &path)
+	{
+		size_t separator = path.find_last_of(L"\\/");
+		if(separator == std::wstring::npos) return L"";
+		return path.substr(0, separator);
+	}
+
+	static std::wstring trimPath(const std::wstring &path)
+	{
+		size_t first = path.find_first_not_of(L" \t\r\n\"");
+		if(first == std::wstring::npos) return L"";
+
+		size_t last = path.find_last_not_of(L" \t\r\n\"");
+		return path.substr(first, last - first + 1);
+	}
+
+	static std::wstring singleLine(const std::wstring &value)
+	{
+		std::wstring result;
+		result.reserve(value.size());
+		for(size_t i = 0; i < value.size(); i++)
+		{
+			if(value[i] != L'\r' && value[i] != L'\n') result.push_back(value[i]);
+		}
+		return result;
+	}
+
+	static std::wstring quoteArgument(const std::wstring &argument)
+	{
+		if(argument.empty()) return L"\"\"";
+		if(argument.find_first_of(L" \t\n\v\"") == std::wstring::npos) return argument;
+
+		std::wstring result = L"\"";
+		size_t backslashes = 0;
+		for(size_t i = 0; i < argument.size(); i++)
+		{
+			wchar_t ch = argument[i];
+			if(ch == L'\\')
+			{
+				backslashes++;
+			}
+			else if(ch == L'"')
+			{
+				result.append(backslashes * 2 + 1, L'\\');
+				result.push_back(L'"');
+				backslashes = 0;
+			}
+			else
+			{
+				result.append(backslashes, L'\\');
+				backslashes = 0;
+				result.push_back(ch);
+			}
+		}
+		result.append(backslashes * 2, L'\\');
+		result.push_back(L'"');
+		return result;
+	}
+
+	static bool isInstallationIn(const std::wstring &directory)
+	{
+		return !directory.empty() &&
+			fileExists(directory + L"\\misterdownloadmanager-cli.exe");
+	}
+
+	static std::wstring directoryFromCandidate(const std::wstring &candidate)
+	{
+		std::wstring value = trimPath(candidate);
+		if(value.empty()) return L"";
+
+		if(fileExists(value))
+		{
+			std::wstring directory = directoryOf(value);
+			return isInstallationIn(directory) ? directory : L"";
+		}
+
+		while(value.size() > 3 &&
+			(value[value.size() - 1] == L'\\' || value[value.size() - 1] == L'/'))
+		{
+			value.erase(value.size() - 1);
+		}
+		return isInstallationIn(value) ? value : L"";
+	}
+
+	static std::wstring findInstallDir()
+	{
+		std::wstring directory = directoryFromCandidate(
+			getConfiguredDownloaderPath("Mister Download Manager"));
+		if(!directory.empty()) return directory;
+
+		const HKEY bases[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+		const REGSAM views[] = { 0, KEY_WOW64_64KEY, KEY_WOW64_32KEY };
+		for(size_t b = 0; b < sizeof(bases) / sizeof(bases[0]); b++)
+		{
+			for(size_t v = 0; v < sizeof(views) / sizeof(views[0]); v++)
+			{
+				HKEY uninstall = NULL;
+				if(RegOpenKeyExW(bases[b],
+					L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
+					0, KEY_READ | views[v], &uninstall) != ERROR_SUCCESS)
+				{
+					continue;
+				}
+
+				DWORD index = 0;
+				wchar_t keyName[256];
+				for(;;)
+				{
+					DWORD nameLength = sizeof(keyName) / sizeof(keyName[0]);
+					if(RegEnumKeyExW(uninstall, index, keyName, &nameLength,
+						NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+					index++;
+
+					wchar_t lowered[256];
+					wcscpy_s(lowered, keyName);
+					CharLowerBuffW(lowered, nameLength);
+					if(wcsstr(lowered, L"misterdownloadmanager") == NULL) continue;
+
+					HKEY key = NULL;
+					if(RegOpenKeyExW(uninstall, keyName, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
+					{
+						continue;
+					}
+
+					wchar_t value[1024];
+					DWORD size = sizeof(value);
+					std::wstring location;
+					if(RegQueryValueExW(key, L"InstallLocation", NULL, NULL,
+						reinterpret_cast<LPBYTE>(value), &size) == ERROR_SUCCESS &&
+						value[0] != L'\0')
+					{
+						location = value;
+					}
+					else
+					{
+						size = sizeof(value);
+						if(RegQueryValueExW(key, L"DisplayIcon", NULL, NULL,
+							reinterpret_cast<LPBYTE>(value), &size) == ERROR_SUCCESS &&
+							value[0] != L'\0')
+						{
+							location = directoryOf(value);
+						}
+					}
+					RegCloseKey(key);
+
+					directory = directoryFromCandidate(location);
+					if(!directory.empty())
+					{
+						RegCloseKey(uninstall);
+						return directory;
+					}
+				}
+				RegCloseKey(uninstall);
+			}
+		}
+
+		throw "Can't find Mister Download Manager installation";
+	}
+
+	static std::string effectiveReferer(const JobInfo *jobInfo)
+	{
+		std::string referer = utf8::narrow(jobInfo->referer);
+		if(referer.empty()) referer = utf8::narrow(jobInfo->dlpageReferer);
+		return referer;
+	}
+
+	static std::string effectiveFileName(const LinkInfo &link)
+	{
+		std::string filename = utf8::narrow(link.filename);
+		std::string extension = utf8::narrow(link.extension);
+		if(!filename.empty() && !extension.empty() &&
+			filename.find_last_of('.') == std::string::npos)
+		{
+			if(extension[0] != '.') filename += ".";
+			filename += extension;
+		}
+		return filename;
+	}
+
+	static std::wstring buildAddArguments(const JobInfo *jobInfo, const LinkInfo &link)
+	{
+		std::string referer = effectiveReferer(jobInfo);
+		std::string cookies = utf8::narrow(link.cookies);
+		if(cookies.empty()) cookies = utf8::narrow(jobInfo->dlpageCookies);
+		std::string userAgent = utf8::narrow(jobInfo->useragent);
+		std::string filename = effectiveFileName(link);
+		std::string directory = utf8::narrow(jobInfo->directory);
+
+		std::wstring arguments = L"--json add " + quoteArgument(utf8::widen(utf8::narrow(link.url)));
+		if(!directory.empty())
+		{
+			arguments += L" -o " + quoteArgument(singleLine(utf8::widen(directory)));
+		}
+		if(!filename.empty())
+		{
+			arguments += L" -f " + quoteArgument(singleLine(utf8::widen(filename)));
+		}
+		if(!referer.empty())
+		{
+			arguments += L" -r " + quoteArgument(singleLine(utf8::widen(referer)));
+		}
+		if(!userAgent.empty())
+		{
+			arguments += L" --user-agent " + quoteArgument(singleLine(utf8::widen(userAgent)));
+		}
+		if(!cookies.empty())
+		{
+			arguments += L" -c " + quoteArgument(singleLine(utf8::widen(cookies)));
+		}
+		arguments += L" -s";
+		return arguments;
+	}
+
+	static bool parseCliResult(const std::string &output, DWORD exitCode, std::string *error)
+	{
+		size_t first = output.find('{');
+		size_t last = output.rfind('}');
+		if(first != std::string::npos && last != std::string::npos && last > first)
+		{
+			try
+			{
+				Json parsed = Json::Parse(output.substr(first, last - first + 1).c_str());
+				if(parsed.IsObject() && parsed.Contains("error"))
+				{
+					std::string message = "request failed";
+					const Json &jsonError = parsed["error"];
+					if(jsonError.IsString())
+					{
+						message = jsonError.AsString();
+					}
+					else if(jsonError.IsObject() && jsonError.Contains("message") &&
+						jsonError["message"].IsString())
+					{
+						message = jsonError["message"].AsString();
+					}
+					*error = message;
+					return false;
+				}
+			}
+			catch(...)
+			{
+				// fall through to the exit-code based handling below
+			}
+		}
+
+		if(exitCode != 0)
+		{
+			std::string trimmed = output;
+			while(!trimmed.empty() &&
+				(trimmed[trimmed.size() - 1] == '\r' ||
+				 trimmed[trimmed.size() - 1] == '\n' ||
+				 trimmed[trimmed.size() - 1] == ' '))
+			{
+				trimmed.erase(trimmed.size() - 1);
+			}
+			*error = trimmed.empty() ? "command failed" : trimmed;
+			return false;
+		}
+		return true;
+	}
+
+	static bool launchExecutable(const std::wstring &executable, int showCommand)
+	{
+		if(fgNeedsShellLaunch() && fgShellLaunch(executable, L"", showCommand))
+		{
+			return true;
+		}
+
+		SHELLEXECUTEINFOW executeInfo;
+		ZeroMemory(&executeInfo, sizeof(executeInfo));
+		executeInfo.cbSize = sizeof(executeInfo);
+		executeInfo.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+		executeInfo.lpFile = executable.c_str();
+		executeInfo.nShow = showCommand;
+
+		BOOL started = ShellExecuteExW(&executeInfo);
+		if(started && executeInfo.hProcess) CloseHandle(executeInfo.hProcess);
+		return started != FALSE;
+	}
+
+	// Make sure the app is running and its automation API is on. Returns true
+	// when this dispatch started the app itself (so the caller can skip the
+	// final window activation, which the startup already performed).
+	static bool ensureAppReady(const std::wstring &cli, const std::wstring &app)
+	{
+		bool launchedApp = false;
+		bool apiTurnedOn = false;
+
+		DWORD startTick = GetTickCount();
+		for(;;)
+		{
+			std::string output;
+			DWORD exitCode = 0;
+			bool timedOut = false;
+			bool finished = fgRunAndCapture(cli, L"status --json", 8000,
+				&output, &exitCode, &timedOut);
+			if(finished && !timedOut)
+			{
+				std::string error;
+				if(parseCliResult(output, exitCode, &error))
+				{
+					return launchedApp;
+				}
+
+				if(output.find("api-off") != std::string::npos && !apiTurnedOn)
+				{
+					apiTurnedOn = true;
+					std::string apiOutput;
+					DWORD apiExit = 0;
+					bool apiTimedOut = false;
+					if(fgRunAndCapture(cli, L"api on", 8000, &apiOutput, &apiExit, &apiTimedOut) &&
+						!apiTimedOut && parseCliResult(apiOutput, apiExit, &error))
+					{
+						continue;
+					}
+					parseCliResult(apiOutput, apiExit, &error);
+					sprintf_s(g_mdmError, sizeof(g_mdmError),
+						"Can't turn on the automation API: %s", error.c_str());
+					throw (const char *)g_mdmError;
+				}
+
+				if(!launchedApp && output.find("isn't running") != std::string::npos)
+				{
+					launchedApp = true;
+					if(!launchExecutable(app, SW_SHOWNORMAL))
+					{
+						throw "Can't start Mister Download Manager";
+					}
+				}
+			}
+
+			if(GetTickCount() - startTick >= 25000)
+			{
+				throw "Mister Download Manager did not become ready";
+			}
+			Sleep(400);
+		}
+	}
+
+public:
+
+	const char * getName() { return "Mister Download Manager"; }
+
+	void check()
+	{
+		findInstallDir();
+	}
+
+	void dispatch(const JobInfo *jobInfo)
+	{
+		for(int i = 0; i < jobInfo->dlcount; i++)
+		{
+			if(!utf8::narrow(jobInfo->links[i].postdata).empty())
+			{
+				throw "Mister Download Manager does not support POST download data";
+			}
+		}
+		if(jobInfo->dlcount < 1) return;
+
+		std::wstring installDir = findInstallDir();
+		std::wstring cli = installDir + L"\\misterdownloadmanager-cli.exe";
+		std::wstring app = installDir + L"\\misterdownloadmanager.exe";
+		if(!fileExists(cli)) throw "Can't find the Mister Download Manager CLI";
+
+		bool launchedApp = ensureAppReady(cli, app);
+
+		for(int i = 0; i < jobInfo->dlcount; i++)
+		{
+			std::wstring arguments = buildAddArguments(jobInfo, jobInfo->links[i]);
+			std::string output;
+			DWORD exitCode = 0;
+			bool timedOut = false;
+			bool finished = fgRunAndCapture(cli, arguments, 30000,
+				&output, &exitCode, &timedOut);
+			if(timedOut) throw "Mister Download Manager CLI timed out";
+			if(!finished) throw "Mister Download Manager CLI did not respond";
+
+			std::string error;
+			if(!parseCliResult(output, exitCode, &error))
+			{
+				sprintf_s(g_mdmError, sizeof(g_mdmError),
+					"Mister Download Manager rejected download link %d: %s",
+					i + 1, error.c_str());
+				throw (const char *)g_mdmError;
+			}
+		}
+
+		if(!launchedApp)
+		{
+			// The app was already running: bring its window up like the other
+			// download managers do. A second launch forwards to the running
+			// instance; if it does not, nothing breaks.
+			try
+			{
+				launchExecutable(app, SW_SHOWNORMAL);
+			}
+			catch(...)
+			{
+			}
 		}
 	}
 };
@@ -4952,6 +5372,7 @@ void DMSFactory::registerAll()
 	add(new DMSGetGo());
 	add(new DMSGetRight());
 	add(new DMSGhostDownloader());
+	add(new DMSMisterDownloadManager());
 	add(new DMSGigaGet());
 	//add(new DMSHiDownload());
 	add(new DMSInstantGet());
