@@ -22,6 +22,7 @@ userChromeJS.downloadPlus.enableCopyLinkButton 下载对话框启用复制链接
 userChromeJS.downloadPlus.enableSaveAndOpen 下载对话框启用保存并打开
 userChromeJS.downloadPlus.enableSaveAs 下载对话框启用另存为
 */
+// @note            20270101 兼容 Firefox 163：不依赖 ctypes 模块；自动识别 FlashGot.exe 与 grabby_flashgot.exe
 // @note            20270101 下载对话框改版：移除下载器另存为与保存到按钮，隐藏原生保存文件选项并改为底部保存文件按钮，默认选中 FlashGot，修复自定义文件名保存流程
 // @note            20260710 修复改名后另存为与回车保存可能产生失败记录和完成记录两条下载历史的问题
 // @note            20260622 Places 下载页增加删除失败/失效下载记录按钮，并跟随下载视图工具栏显示
@@ -54,7 +55,7 @@ userChromeJS.downloadPlus.enableSaveAs 下载对话框启用另存为
 // @include         chrome://browser/content/downloads/contentAreaDownloadsView.xhtml
 // @include         chrome://browser/content/downloads/contentAreaDownloadsView.xhtml?SM
 // @include         about:downloads
-// @version         1.0.8
+// @version         1.0.9
 // @compatibility   Firefox 139
 // @icon            data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABd0lEQVQ4T5WTv0/CQBzFXy22Axh+NHXqYJjAYggd2JTYNrK5OTg5GTf/Dv0jHEjUzdnEUHbD1KQaEwYTnAwlhiiIxub0jvCjFCjeeN/3Pn33eschZFWrVZJOpxGPxyFJEjctD2xMCqjZMIzRluu6kGXZ5wkAqIk6kskkNE3zfZAC6JqE+ADUXCqVwPM8E3JcMCAhBO12ewQZKai5UCgglUotbGUIGCZhgOmzhhXreR4sy0K5XB5kpABd18N8vnmtVoNpmmNAPp//F8C27TGgXq+z5judzlKQSCQCVVVZkb6aHxyHCKKIt/MDH+jn2cF334N7coGsVmQzNZdj3sB/sg6zRFeaTETWFHitBj5egNezR2QymfCb2DJBEtkV8OuDEA2bYOOqD1EUZ97awGav1yPvR1HIO38Jvjh8OgTN03tsasXlALdGjOzud7EaA+6uo9iqPEFRlLlvJjCggL3jLtwbIHE5P/qw5Zkl0uF2xYYgCAtfK9X9AmZ+hRG+dHY+AAAAAElFTkSuQmCC
 // @homepageURL     https://github.com/benzBrake/FirefoxCustomize
@@ -445,29 +446,48 @@ userChromeJS.downloadPlus.enableSaveAs 下载对话框启用另存为
         SECURITY_DIALOG_DELAY: 0,        // 安全对话框延迟(禁用)
         get FLASHGOT_PATH () {
             delete this.FLASHGOT_PATH;
-            let flashgotPref = Services.prefs.getStringPref(this.PREF_FLASHGOT_PATH, "\\chrome\\UserTools\\grabby_flashgot.exe");
-            if (/\\FlashGot\.exe$/i.test(flashgotPref)) {
-                const grabbyPath = handlePath("\\chrome\\UserTools\\grabby_flashgot.exe");
-                const grabbyFile = Cc['@mozilla.org/file/local;1'].createInstance(Ci.nsIFile);
+            const candidates = [];
+            const addCandidate = (value) => {
+                if (!value) return;
+                candidates.push(value);
+                // 同一目录下兼容发布包的 FlashGot.exe 与改名后的 grabby_flashgot.exe
+                const match = /^(.*[\\/])([^\\/]+)$/.exec(value);
+                if (!match) return;
+                const name = match[2].toLowerCase();
+                if (name === "flashgot.exe") {
+                    candidates.push(match[1] + "grabby_flashgot.exe");
+                } else if (name === "grabby_flashgot.exe") {
+                    candidates.push(match[1] + "FlashGot.exe");
+                }
+            };
+            addCandidate(Services.prefs.getStringPref(this.PREF_FLASHGOT_PATH, "").trim());
+            addCandidate("\\chrome\\UserTools\\FlashGot.exe");
+            addCandidate("\\chrome\\UserTools\\grabby_flashgot.exe");
+
+            const tried = new Set();
+            for (const candidate of candidates) {
+                let path;
                 try {
-                    grabbyFile.initWithPath(grabbyPath);
-                    if (grabbyFile.exists()) {
-                        flashgotPref = "\\chrome\\UserTools\\grabby_flashgot.exe";
-                        Services.prefs.setStringPref(this.PREF_FLASHGOT_PATH, flashgotPref);
-                    }
-                } catch (ex) { }
-            }
-            flashgotPref = handlePath(flashgotPref);
-            const flashgotFile = Cc['@mozilla.org/file/local;1'].createInstance(Ci.nsIFile);
-            flashgotFile.initWithPath(flashgotPref);
-            if (flashgotFile.exists()) {
+                    path = handlePath(candidate);
+                } catch (ex) {
+                    continue;
+                }
+                const key = path.toLowerCase();
+                if (tried.has(key)) continue;
+                tried.add(key);
+                const flashgotFile = Cc['@mozilla.org/file/local;1'].createInstance(Ci.nsIFile);
+                try {
+                    flashgotFile.initWithPath(path);
+                    if (!flashgotFile.exists()) continue;
+                } catch (ex) {
+                    continue;
+                }
                 if ("cd2a6299e96f735e1dd35edb0f12ea2d" !== getMD5(flashgotFile.path)) {
                     this.NEWER_FLASHGOT = true;
                 }
                 return this.FLASHGOT_PATH = flashgotFile.path;
-            } else {
-                return this.FLASHGOT_PATH = false;
             }
+            return this.FLASHGOT_PATH = false;
         },
         getResolvedAria2Path () {
             let aria2Pref = Services.prefs.getStringPref(this.PREF_ARIA2_PATH, "\\chrome\\UserTools\\Aria2\\aria2c.exe");
